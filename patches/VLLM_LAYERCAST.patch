@@ -206,7 +206,7 @@ index daaa86bed..f10b87b8c 100644
 
 
 diff --git a/vllm/model_executor/model_loader/base_loader.py b/vllm/model_executor/model_loader/base_loader.py
-index d6c38664f..11d7bcecb 100644
+index d6c38664f..bbbe14b0d 100644
 --- a/vllm/model_executor/model_loader/base_loader.py
 +++ b/vllm/model_executor/model_loader/base_loader.py
 @@ -1,6 +1,7 @@
@@ -217,14 +217,22 @@ index d6c38664f..11d7bcecb 100644
 
  import torch
  import torch.nn as nn
-@@ -22,6 +23,36 @@ from vllm.utils.torch_utils import set_default_torch_dtype
+@@ -22,6 +23,44 @@ from vllm.utils.torch_utils import set_default_torch_dtype
  logger = init_logger(__name__)
 
 
 +def _layercast_model_init_dtype(dtype: torch.dtype) -> torch.dtype:
 +    enabled = os.environ.get("VLLM_LAYERCAST_FORCE_FP32", "").lower()
 +    if enabled in {"1", "true", "yes", "on"} and dtype is torch.float32:
-+        return torch.bfloat16
++        # FP16-dequantized W4A16 checkpoints must keep their exact FP16 values.
++        # Existing LayerCast experiments retain BF16 resident weights by default.
++        storage_name = os.environ.get("VLLM_LAYERCAST_STORAGE_DTYPE", "bfloat16")
++        storage_dtypes = {"float16": torch.float16, "bfloat16": torch.bfloat16}
++        if storage_name not in storage_dtypes:
++            raise ValueError(
++                "VLLM_LAYERCAST_STORAGE_DTYPE must be float16 or bfloat16."
++            )
++        return storage_dtypes[storage_name]
 +    return dtype
 +
 +
@@ -254,7 +262,7 @@ index d6c38664f..11d7bcecb 100644
  class BaseModelLoader(ABC):
      """Base class for model loaders."""
 
-@@ -50,13 +81,15 @@ class BaseModelLoader(ABC):
+@@ -50,13 +89,15 @@ class BaseModelLoader(ABC):
              device_config.device if load_config.device is None else load_config.device
          )
          target_device = torch.device(load_device)

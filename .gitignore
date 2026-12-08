@@ -234,6 +234,8 @@ venv
 !figures/data/flip-rate-analysis/**/*.jsonl
 !tests/error-contribution/subsets/medqa_calibration32_seed20260528.jsonl
 !tests/error-contribution/subsets/medqa_validation8_seed20260528.jsonl
+!tests/quantized/data/medqa_test_stratified_random200_seed20260503.jsonl
+!tests/mcr-bench/data/mse_questions.jsonl
 tests/error-contribution/policies/*.json
 !MCR-Bench/*.jsonl
 !MCR-Bench/**/*.jsonl

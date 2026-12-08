@@ -76,7 +76,6 @@ class ModeSpec:
     attention_backend: str | None = "TRITON_ATTN"
     patch_name: str = PATCH_NAME
     heal_mode: str | None = None
-    heal_fp16_gemm_compensation: bool = False
 
 
 REFERENCE_MODE = ModeSpec(
@@ -108,14 +107,6 @@ CANDIDATE_MODES = {
         trace_mode="candidate",
         patch_name=HEAL_PATCH_NAME,
         heal_mode="plus",
-    ),
-    "heal_full": ModeSpec(
-        name="heal_full",
-        dtype="float16",
-        trace_mode="candidate",
-        patch_name=HEAL_PATCH_NAME,
-        heal_mode="full",
-        heal_fp16_gemm_compensation=True,
     ),
 }
 
@@ -573,8 +564,6 @@ def configure_mode_env(mode: ModeSpec, mode_dir: Path) -> None:
         os.environ.pop("VLLM_LAYERCAST_FORCE_FP32", None)
     if mode.heal_mode is not None:
         os.environ["HEAL_MODE"] = mode.heal_mode
-    if mode.heal_fp16_gemm_compensation:
-        os.environ["HEAL_FP16_GEMM_COMPENSATION"] = "1"
     if mode.layercast_force_fp32 or mode.heal_mode is not None:
         os.environ["VLLM_DISABLE_COMPILE_CACHE"] = "1"
     else:
@@ -1805,7 +1794,6 @@ def plot_residual_mse_diagnostics(
         "original_fp16": "native_fp16",
         "heal_base": "heal_base",
         "heal_plus": "heal_plus",
-        "heal_full": "heal_full",
     }.get(candidate, candidate)
     output_pdf = figure_dir / f"{display_candidate}_residual_mse_diagnostics.pdf"
     series = residual_boundary_series(summary_rows)
@@ -1889,7 +1877,6 @@ def plot_residual_delta_panels(
         "original_fp16": "native_fp16",
         "heal_base": "heal_base",
         "heal_plus": "heal_plus",
-        "heal_full": "heal_full",
     }.get(candidate, candidate)
     output_dir = figure_dir / "delta-panels"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -2016,7 +2003,6 @@ def display_candidate_name(candidate: str) -> str:
         "original_fp16": "native_fp16",
         "heal_base": "heal_base",
         "heal_plus": "heal_plus",
-        "heal_full": "heal_full",
     }.get(candidate, candidate)
 
 
@@ -2026,7 +2012,6 @@ def display_candidate_short_label(candidate: str) -> str:
         "original_fp16": "FP16",
         "heal_base": "HEAL",
         "heal_plus": "HEAL+",
-        "heal_full": "HEAL-Full",
     }.get(candidate, candidate)
 
 
@@ -3354,7 +3339,6 @@ def plot_local_propagation_regression_diagnostics(
         "original_fp16": "native_fp16",
         "heal_base": "heal_base",
         "heal_plus": "heal_plus",
-        "heal_full": "heal_full",
     }.get(candidate, candidate)
     output_pdf = figure_dir / f"{display_candidate}_local_propagation_regression_diagnostics.pdf"
     figure_dir.mkdir(parents=True, exist_ok=True)

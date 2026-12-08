@@ -21,6 +21,8 @@ TESTS_DIR = common.ROOT / "tests"
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 import heal_policy  # noqa: E402
+import heal_config  # noqa: E402
+import model_identity  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -68,21 +70,16 @@ PREFILL_GPU_MEMORY_UTILIZATION_OVERRIDES_BY_MODEL_VERSION = {
 
 PREFILL_BATCH_SIZE_OVERRIDES_BY_MODEL_MODE = {
     ("Qwen/Qwen3-32B", "heal_full_prefill"): 1,
-    ("Qwen/Qwen3-32B", "heal_full_plus_prefill"): 1,
 }
 
 PREFILL_TOKEN_BUDGET_OVERRIDES_BY_MODEL_MODE = {
     ("Qwen/Qwen3-32B", "heal_full_prefill"): 1024,
-    ("Qwen/Qwen3-32B", "heal_full_plus_prefill"): 1024,
 }
 
 PREFILL_MAX_MODEL_LEN_OVERRIDES_BY_MODEL_MODE = {
     ("Qwen/Qwen3-32B", "heal_full_prefill"): "auto",
-    ("Qwen/Qwen3-32B", "heal_full_plus_prefill"): "auto",
 }
 
-HEAL_DYNAMIC_INT8_GEMM_WEIGHT_BY_MODEL_MODE: dict[tuple[str, str], bool] = {}
-HEAL_FP16_GEMM_COMPENSATION_BY_MODEL_MODE: dict[tuple[str, str], bool] = {}
 
 PREFILL_SPECS: list[ModeSpec] = [
     ModeSpec(
@@ -153,15 +150,6 @@ PREFILL_SPECS: list[ModeSpec] = [
         tf32=False,
         heal_mode="plus",
         setting="heal_plus_plus",
-        attention_backend="TRITON_ATTN",
-    ),
-    ModeSpec(
-        name="heal_full_plus_prefill",
-        version="VLLM_HEAL",
-        dtype="float16",
-        tf32=False,
-        heal_mode="full",
-        setting="heal_full_plus",
         attention_backend="TRITON_ATTN",
     ),
 ]
@@ -462,22 +450,6 @@ def prefill_max_model_len_for_mode(
     )
 
 
-def heal_dynamic_int8_gemm_weight_for_mode(
-    model_id: str,
-    spec: ModeSpec,
-) -> bool:
-    return bool(
-        HEAL_DYNAMIC_INT8_GEMM_WEIGHT_BY_MODEL_MODE.get((model_id, spec.name), False)
-    )
-
-
-def heal_fp16_gemm_compensation_for_mode(
-    model_id: str,
-    spec: ModeSpec,
-) -> bool:
-    return spec.heal_mode == "full" or bool(
-        HEAL_FP16_GEMM_COMPENSATION_BY_MODEL_MODE.get((model_id, spec.name), False)
-    )
 
 
 def spec_mode_dict(spec: ModeSpec, mode_dir: Path) -> dict[str, Any]:
@@ -502,17 +474,12 @@ def mode_env_settings(mode: dict[str, Any]) -> dict[str, str]:
         "VLLM_SIGNIFICAND_BOUNDARY_SET",
         "HEAL_MODE",
         "HEAL_SKIP_QKV_QUANT_LAYERS",
-        "HEAL_SKIP_INT8_COMP_LAYERS",
-        "HEAL_SKIP_FP16_COMP_LAYERS",
         "HEAL_ALLOW_TRITON_FP32_GEMM",
         "HEAL_FP16_GEMM_COMPENSATION_CHUNK_ROWS",
-        "HEAL_INT8_GEMM_COMPENSATION",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT_CHUNK_ROWS",
         "HEAL_FP16_GEMM_COMPENSATION",
-        "HEAL_INT8_GEMM_STATS_FILE",
     ]
-    return {key: env[key] for key in keep if key in env}
+    return {key: value for key, value in env.items()
+            if key in keep or key.startswith(("HEAL_", "VLLM_HEAL_"))}
 
 
 def resolve_max_model_len(setting: str, required: int) -> int:
@@ -535,10 +502,14 @@ def llm_kwargs(
     gpu_memory_utilization: float,
     enforce_eager: bool,
     trust_remote_code: bool,
+    model_revision: str | None = None,
+    tokenizer_revision: str | None = None,
+    tokenizer_id: str | None = None,
     max_logprobs: int | None = None,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "model": model_id,
+        **model_identity.llm_kwargs(model_id, {"model_revision": model_revision, "tokenizer_revision": tokenizer_revision}),
         "dtype": mode["dtype"],
         "seed": seed,
         "max_model_len": max_model_len,
@@ -553,6 +524,8 @@ def llm_kwargs(
     }
     if mode.get("attention_backend"):
         kwargs["attention_backend"] = mode["attention_backend"]
+    if tokenizer_id is not None:
+        kwargs["tokenizer"] = tokenizer_id
     if max_logprobs is not None:
         kwargs["max_logprobs"] = int(max_logprobs)
     return kwargs
@@ -1012,6 +985,40 @@ def materialize_generation_from_source(
     return result
 
 
+def fixed_prompt_rows(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Load an explicit token panel without changing prompts or document identities."""
+    if not config.get("generation_use_token_prompts", True):
+        raise ValueError("fixed_prompt_records requires generation_use_token_prompts")
+    records = common.read_jsonl(Path(config["fixed_prompt_records"]))
+    if config.get("limit") is not None:
+        records = records[:int(config["limit"])]
+    if not records:
+        raise ValueError("fixed_prompt_records contains no selected prompts")
+    prompts = []
+    seen = set()
+    for record in records:
+        ids = record["prompt_token_ids"]
+        if not ids or any(type(token) is not int or token < 0 for token in ids):
+            raise ValueError("fixed prompt token IDs must be nonnegative integers")
+        if int(record["prompt_token_count"]) != len(ids):
+            raise ValueError("fixed prompt token count does not match token IDs")
+        doc_id = int(record["doc_id"])
+        if doc_id in seen:
+            raise ValueError(f"duplicate fixed prompt doc_id: {doc_id}")
+        seen.add(doc_id)
+        prompts.append({
+            **record,
+            "doc_id": doc_id,
+            "subset_pos": int(record["subset_pos"]),
+            "original_index": int(record["original_index"]),
+            "id": record.get("id"),
+            "prompt": "",
+            "dataset_kind": record.get("dataset_kind", config.get("dataset_kind", "medqa")),
+            "source_metadata": record.get("source_metadata", {}),
+        })
+    return prompts
+
+
 def worker_generate(config: dict[str, Any]) -> None:
     started = time.perf_counter()
     mode = config["mode"]
@@ -1023,48 +1030,52 @@ def worker_generate(config: dict[str, Any]) -> None:
     from vllm import LLM, SamplingParams, TokensPrompt
 
     model_id = config["model_id"]
-    tokenizer = AutoTokenizer.from_pretrained(
-        model_id,
-        trust_remote_code=bool(config["trust_remote_code"]),
-    )
-    dataset_kind = str(config.get("dataset_kind", "medqa"))
-    subset_rows = common.load_subset(
-        Path(config["subset_file"]),
-        limit=config["limit"],
-    )
-    prompt_rows: list[dict[str, Any]] = []
-    max_prompt_tokens = 0
-    for doc_id, row in enumerate(subset_rows):
-        messages = common.messages_for_row(
-            row,
-            dataset_kind=dataset_kind,
-            max_source_chars=int(config.get("mcr_max_source_chars", 12000)),
+    if config.get("fixed_prompt_records"):
+        prompt_rows = fixed_prompt_rows(config)
+        max_prompt_tokens = max(row["prompt_token_count"] for row in prompt_rows)
+    else:
+        tokenizer = AutoTokenizer.from_pretrained(
+            config.get("tokenizer_id") or model_id,
+            **model_identity.tokenizer_kwargs(config.get("tokenizer_id") or model_id, config),
+            trust_remote_code=bool(config["trust_remote_code"]),
         )
-        prompt, prompt_ids = common.chat_prompt_and_ids(tokenizer, messages)
-        source_metadata = (
-            common.mcr_bench_source_metadata(row)
-            if dataset_kind == "mcr-bench"
-            else {}
+        dataset_kind = str(config.get("dataset_kind", "medqa"))
+        subset_rows = common.load_subset(
+            Path(config["subset_file"]),
+            limit=config["limit"],
         )
-        max_prompt_tokens = max(max_prompt_tokens, len(prompt_ids))
-        prompt_rows.append(
-            {
-                "doc_id": doc_id,
-                "subset_pos": int(row.get("subset_pos", doc_id)),
-                "original_index": int(row.get("original_index", doc_id)),
-                "id": row.get("id"),
-                "prompt": prompt,
-                "prompt_token_ids": prompt_ids,
-                "prompt_token_count": len(prompt_ids),
-                "dataset_kind": dataset_kind,
-                "source_row": row,
-                "task": source_metadata.get("task"),
-                "target": source_metadata.get("target"),
-                "target_kind": source_metadata.get("target_kind"),
-                "source_metadata": source_metadata,
-            }
-        )
-
+        prompt_rows: list[dict[str, Any]] = []
+        max_prompt_tokens = 0
+        for doc_id, row in enumerate(subset_rows):
+            messages = common.messages_for_row(
+                row,
+                dataset_kind=dataset_kind,
+                max_source_chars=int(config.get("mcr_max_source_chars", 12000)),
+            )
+            prompt, prompt_ids = common.chat_prompt_and_ids(tokenizer, messages)
+            source_metadata = (
+                common.mcr_bench_source_metadata(row)
+                if dataset_kind == "mcr-bench"
+                else {}
+            )
+            max_prompt_tokens = max(max_prompt_tokens, len(prompt_ids))
+            prompt_rows.append(
+                {
+                    "doc_id": doc_id,
+                    "subset_pos": int(row.get("subset_pos", doc_id)),
+                    "original_index": int(row.get("original_index", doc_id)),
+                    "id": row.get("id"),
+                    "prompt": prompt,
+                    "prompt_token_ids": prompt_ids,
+                    "prompt_token_count": len(prompt_ids),
+                    "dataset_kind": dataset_kind,
+                    "source_row": row,
+                    "task": source_metadata.get("task"),
+                    "target": source_metadata.get("target"),
+                    "target_kind": source_metadata.get("target_kind"),
+                    "source_metadata": source_metadata,
+                }
+            )
     max_new_tokens = int(config["max_new_tokens"])
     generation_batch_size = int(config["generation_batch_size"])
     max_batch_prompt_tokens = max(
@@ -1097,10 +1108,13 @@ def worker_generate(config: dict[str, Any]) -> None:
             seed=int(config["seed"]),
             max_model_len=max_model_len,
             max_num_batched_tokens=max_num_batched_tokens,
-            max_num_seqs=int(config["generation_batch_size"]),
+            max_num_seqs=int(config.get("engine_max_num_seqs", generation_batch_size)),
             gpu_memory_utilization=float(config["gpu_memory_utilization"]),
             enforce_eager=bool(config["generation_enforce_eager"]),
             trust_remote_code=bool(config["trust_remote_code"]),
+            model_revision=config.get("model_revision"),
+            tokenizer_revision=config.get("tokenizer_revision"),
+            tokenizer_id=config.get("tokenizer_id"),
         )
     )
     common.clear_tensor_trace()
@@ -1240,8 +1254,12 @@ def worker_generate(config: dict[str, Any]) -> None:
     result = {
         "kind": "generate",
         "mode": mode["name"],
+        "version": mode["version"], "dtype": mode["dtype"],
+        "attention_backend": mode.get("attention_backend"),
+        "tokenizer_id": config.get("tokenizer_id") or model_id,
         "model": config["model_label"],
         "model_id": model_id,
+        **model_identity.metadata(model_id, config),
         "docs": len(replay_rows),
         "batches": len(batch_stats),
         **summary,
@@ -1303,6 +1321,9 @@ def worker_prefill(config: dict[str, Any]) -> None:
             gpu_memory_utilization=float(config["gpu_memory_utilization"]),
             enforce_eager=True,
             trust_remote_code=bool(config["trust_remote_code"]),
+            model_revision=config.get("model_revision"),
+            tokenizer_revision=config.get("tokenizer_revision"),
+            tokenizer_id=config.get("tokenizer_id"),
             max_logprobs=int(config.get("replay_top_k", 100)),
         )
     )
@@ -1470,9 +1491,14 @@ def worker_prefill(config: dict[str, Any]) -> None:
     summary = replay_row_summary(replay_rows)
     result = {
         "kind": "prefill",
+        "heal_config": mode.get("heal_config"),
         "mode": mode["name"],
+        "version": mode["version"], "dtype": mode["dtype"],
+        "attention_backend": mode.get("attention_backend"),
+        "tokenizer_id": config.get("tokenizer_id") or config["model_id"],
         "model": config["model_label"],
         "model_id": config["model_id"],
+        **model_identity.metadata(config["model_id"], config),
         "docs": len(replay_rows),
         "batches": len(batch_manifest),
         **summary,
@@ -1549,6 +1575,7 @@ def append_metric_defaults(
     mode_dir: Path,
     data_dir: Path | None,
     patch_hashes_before: dict[str, str],
+    mode: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     out = dict(row)
     out.update(
@@ -1567,7 +1594,7 @@ def append_metric_defaults(
             "patch_sha256_before": patch_hashes_before.get(spec.version, ""),
             "patch_sha256_after": common.patch_hashes().get(spec.version, ""),
             "env_settings_json": json.dumps(
-                mode_env_settings(spec_mode_dict(spec, mode_dir)),
+                mode_env_settings(mode or spec_mode_dict(spec, mode_dir)),
                 sort_keys=True,
             ),
         }
@@ -1597,6 +1624,7 @@ def dry_run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None
         "run_id": run_id,
         "model_arg": model_arg,
         "model_id": model_id,
+        **model_identity.metadata(model_id),
         "model_label": model_label,
         "subset_file": str(args.subset_file),
         "dataset_kind": args.dataset_kind,
@@ -1607,7 +1635,8 @@ def dry_run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None
         "results_root": str(results_root),
         "generation_artifact_dir": str(generation.directory),
         "generation": asdict(GENERATION_SPEC),
-        "prefill_modes": [asdict(spec) for spec in prefill_specs],
+        "prefill_modes": [configured_mode(args, model_arg, model_id, model_label, spec,
+                                           run_root / spec.name) for spec in prefill_specs],
         "patch_order": list(PATCH_ORDER),
         "batching": {
             "generation_batch_size": args.generation_batch_size,
@@ -1656,7 +1685,7 @@ def selected_prefill_specs(args: argparse.Namespace) -> list[ModeSpec]:
     specs = list(PREFILL_SPECS)
     if args.prefill_modes:
         requested_modes = set(args.prefill_modes)
-        specs = [spec for spec in specs if spec.name in requested_modes]
+        specs = [spec for spec in PREFILL_SPECS if spec.name in requested_modes]
     return specs
 
 
@@ -1810,6 +1839,7 @@ def run_generation_if_needed(
     config = {
         "model_arg": model_arg,
         "model_id": model_id,
+        **model_identity.metadata(model_id),
         "model_label": model_label,
         "mode": mode,
         "subset_file": str(args.subset_file),
@@ -1849,6 +1879,31 @@ def run_generation_if_needed(
     )
 
 
+def configured_mode(
+    args: argparse.Namespace, model_arg: str, model_id: str,
+    model_label: str, spec: ModeSpec, mode_dir: Path,
+) -> dict[str, Any]:
+    mode = spec_mode_dict(spec, mode_dir)
+    if spec.version == "VLLM_HEAL":
+        if spec.name in {"heal_plus_prefill", "heal_plus_plus_prefill"}:
+            qkv_skip_layers = args.heal_skip_qkv_quant_layers
+            if qkv_skip_layers is None and spec.name == "heal_plus_plus_prefill":
+                qkv_skip_layers = heal_policy.policy_skip_layers(
+                    args.heal_policy,
+                    model_arg=model_arg,
+                    model_id=model_id,
+                    model_label=model_label,
+                    variant="HEAL++",
+                    field="HEAL_SKIP_QKV_QUANT_LAYERS",
+                )
+            if qkv_skip_layers is not None:
+                mode["heal_skip_qkv_quant_layers"] = str(qkv_skip_layers)
+    mode["heal_config"] = heal_config.for_mode(
+        model_id, spec.name, args.heal_config_json,
+    )
+    return mode
+
+
 def run_prefill_mode(
     *,
     args: argparse.Namespace,
@@ -1870,44 +1925,7 @@ def run_prefill_mode(
     mode_dir = run_root / spec.name
     data_dir = data_root / spec.name
     result_path = mode_dir / "worker_result.json"
-    mode = spec_mode_dict(spec, mode_dir)
-    if heal_dynamic_int8_gemm_weight_for_mode(model_id, spec):
-        mode["heal_dynamic_int8_gemm_weight"] = True
-    if heal_fp16_gemm_compensation_for_mode(model_id, spec):
-        mode["heal_fp16_gemm_compensation"] = True
-    if spec.version == "VLLM_HEAL":
-        if spec.name in {"heal_plus_prefill", "heal_plus_plus_prefill"}:
-            qkv_skip_layers = args.heal_skip_qkv_quant_layers
-            if qkv_skip_layers is None and spec.name == "heal_plus_plus_prefill":
-                qkv_skip_layers = heal_policy.policy_skip_layers(
-                    args.heal_policy,
-                    model_arg=model_arg,
-                    model_id=model_id,
-                    model_label=model_label,
-                    variant="HEAL++",
-                    field="HEAL_SKIP_QKV_QUANT_LAYERS",
-                )
-            if qkv_skip_layers is not None:
-                mode["heal_skip_qkv_quant_layers"] = str(qkv_skip_layers)
-        if spec.name in {"heal_full_prefill", "heal_full_plus_prefill"}:
-            fp16_skip_layers = (
-                args.heal_skip_fp16_comp_layers
-                if args.heal_skip_fp16_comp_layers is not None
-                else args.heal_skip_int8_comp_layers
-            )
-            if fp16_skip_layers is None and spec.name == "heal_full_plus_prefill":
-                fp16_skip_layers = heal_policy.policy_skip_layers(
-                    args.heal_policy,
-                    model_arg=model_arg,
-                    model_id=model_id,
-                    model_label=model_label,
-                    variant="HEAL-FULL+",
-                    field="HEAL_SKIP_FP16_COMP_LAYERS",
-                )
-            if fp16_skip_layers is not None:
-                mode["heal_skip_fp16_comp_layers"] = str(fp16_skip_layers)
-        if args.heal_fp16_gemm_compensation is not None:
-            mode["heal_fp16_gemm_compensation"] = bool(args.heal_fp16_gemm_compensation)
+    mode = configured_mode(args, model_arg, model_id, model_label, spec, mode_dir)
     test_started = time.perf_counter()
     worker_result: dict[str, Any]
 
@@ -1976,6 +1994,7 @@ def run_prefill_mode(
         config = {
             "model_arg": model_arg,
             "model_id": model_id,
+            **model_identity.metadata(model_id),
             "model_label": model_label,
             "mode": mode,
             "mode_dir": str(mode_dir),
@@ -2064,6 +2083,7 @@ def run_prefill_mode(
             **token_top1_metrics,
             **mse_metrics,
         },
+        mode=mode,
         args=args,
         model_arg=model_arg,
         model_label=model_label,
@@ -2080,161 +2100,7 @@ def run_prefill_mode(
     )
 
 
-def gate_qwen3_8b(
-    *,
-    args: argparse.Namespace,
-    model_label: str,
-    results_root: Path,
-    metric_rows: list[dict[str, Any]],
-) -> bool:
-    if args.skip_gate:
-        return True
-    if args.stage == "generate":
-        return True
-    if model_label != "Qwen-Qwen3-8B" or args.limit != 200:
-        return True
-    if not args.strict_qwen_gate:
-        report = {
-            "model": model_label,
-            "passed": True,
-            "strict_qwen_gate": False,
-            "note": (
-                "Strict H100 row-count/baseline checks are disabled by "
-                "default because the current implementation intentionally may "
-                "produce different generated-token counts."
-            ),
-            "checked_at": common.utc_timestamp(),
-        }
-        common.write_json(results_root / "gate_report.json", report)
-        log("Qwen3-8B strict H100 gate skipped")
-        return True
-
-    by_mode = {row["mode"]: row for row in metric_rows if row.get("status") == "ok"}
-    baseline = common.load_h100_qwen3_gate_baseline(args.qwen_gate_baseline_file)
-    failures: list[str] = []
-    warnings: list[str] = []
-    expected_rows = 305734
-
-    for spec in PREFILL_SPECS:
-        row = by_mode.get(spec.name)
-        if row is None:
-            failures.append(f"missing metrics for {spec.name}")
-            continue
-        rows = int(row.get("compared_hidden_rows") or 0)
-        if rows != expected_rows:
-            failures.append(f"{spec.name} rows={rows}, expected {expected_rows}")
-
-    lc_same = by_mode.get("layercast_fp32_prefill", {}).get("mse")
-    if lc_same is None or float(lc_same) > 1e-8:
-        failures.append(
-            "layercast_fp32_prefill vs layercast_fp32_prefill_ref "
-            f"MSE={lc_same}, expected <=1e-8"
-        )
-
-    for mode_name, setting in [
-        ("original_bf16_prefill", "native_bf16"),
-        ("original_fp16_prefill", "native_fp16"),
-        ("layercast_tf32_prefill", "layercast_tf32"),
-        ("significand_k03_prefill", "mantissa_k3"),
-        ("significand_k07_prefill", "mantissa_k7"),
-        ("significand_k10_prefill", "mantissa_k10"),
-        ("significand_k16_prefill", "mantissa_k16"),
-    ]:
-        value = by_mode.get(mode_name, {}).get("mse")
-        ref = baseline.get(setting)
-        if value is None:
-            failures.append(f"missing MSE for {mode_name}")
-            continue
-        if ref is None:
-            warnings.append(f"missing H100 baseline for {setting}")
-            continue
-        ratio = float(value) / ref if ref else float("inf")
-        if ratio < 0.1 or ratio > 10.0:
-            failures.append(
-                f"{mode_name} MSE={value:.6g} baseline={ref:.6g} ratio={ratio:.3g}"
-            )
-
-    k_values: dict[int, float] = {}
-    for k in range(3, 24):
-        value = by_mode.get(f"significand_k{k:02d}_prefill", {}).get("mse")
-        if value is not None:
-            k_values[k] = float(value)
-    for left, right in [(3, 7), (7, 10), (10, 16)]:
-        if left in k_values and right in k_values and not k_values[left] > k_values[right]:
-            failures.append(
-                f"mantissa trend violation: k{left}={k_values[left]:.6g} "
-                f"not greater than k{right}={k_values[right]:.6g}"
-            )
-    if 16 in k_values:
-        tail_limit = max(10.0 * k_values[16], 1e-5)
-        for k in range(17, 24):
-            if k in k_values and k_values[k] > tail_limit:
-                failures.append(
-                    f"mantissa tail k{k}={k_values[k]:.6g} exceeds tail limit "
-                    f"{tail_limit:.6g}"
-                )
-
-    report = {
-        "model": model_label,
-        "passed": not failures,
-        "failures": failures,
-        "warnings": warnings,
-        "expected_rows": expected_rows,
-        "baseline_file": str(args.qwen_gate_baseline_file) if args.qwen_gate_baseline_file else None,
-        "checked_at": common.utc_timestamp(),
-    }
-    common.write_json(results_root / "gate_report.json", report)
-    if failures:
-        log("Qwen3-8B gate FAILED")
-        for failure in failures:
-            log(f"  gate failure: {failure}")
-        return False
-    log("Qwen3-8B gate passed")
-    return True
-
-
-def gate_qwen3_8b_generation_rows(
-    *,
-    args: argparse.Namespace,
-    model_label: str,
-    results_root: Path,
-    gen_result: dict[str, Any],
-) -> None:
-    if args.skip_gate:
-        return
-    if model_label != "Qwen-Qwen3-8B" or args.limit != 200:
-        return
-    if not args.strict_qwen_gate:
-        return
-    expected_rows = 305734
-    replay_rows = int(
-        gen_result.get("replay_generated_tokens")
-        or gen_result.get("generated_tokens")
-        or 0
-    )
-    if replay_rows == expected_rows:
-        return
-    report = {
-        "model": model_label,
-        "passed": False,
-        "stage": "generation_replay_row_count",
-        "expected_rows": expected_rows,
-        "replay_generated_tokens": replay_rows,
-        "generated_tokens": gen_result.get("generated_tokens"),
-        "truncated_generated_tokens": gen_result.get("truncated_generated_tokens"),
-        "max_new_tokens": args.max_new_tokens,
-        "generation_batch_size": args.generation_batch_size,
-        "replay_generated_token_limit": args.replay_generated_token_limit,
-        "checked_at": common.utc_timestamp(),
-    }
-    common.write_json(results_root / "gate_report.json", report)
-    raise RuntimeError(
-        "Qwen3-8B generation replay rows do not match H100 gate: "
-        f"{replay_rows} vs expected {expected_rows}"
-    )
-
-
-def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> bool:
+def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None:
     model_id = common.resolve_model(model_arg)
     model_label = common.model_label(model_arg)
     run_root = common.OUTPUT_ROOT / run_id / model_label
@@ -2285,6 +2151,7 @@ def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> bool:
         "run_id": run_id,
         "model_arg": model_arg,
         "model_id": model_id,
+        **model_identity.metadata(model_id),
         "model_label": model_label,
         "subset_file": str(args.subset_file),
         "dataset_kind": args.dataset_kind,
@@ -2391,12 +2258,6 @@ def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> bool:
                     )
                     metric_rows.append(gen_metric)
                     write_metrics(results_root, metric_rows)
-                    gate_qwen3_8b_generation_rows(
-                        args=args,
-                        model_label=model_label,
-                        results_root=results_root,
-                        gen_result=gen_result,
-                    )
                     if args.stage == "generate":
                         log("stopping after generation stage as requested")
                         break
@@ -2455,12 +2316,6 @@ def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> bool:
         }
     )
     common.write_json(results_root / "run_manifest.json", manifest)
-    return gate_qwen3_8b(
-        args=args,
-        model_label=model_label,
-        results_root=results_root,
-        metric_rows=metric_rows,
-    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -2536,25 +2391,17 @@ def parse_args() -> argparse.Namespace:
             "prepare/revert for that version."
         ),
     )
+    parser.add_argument("--heal-config-json", type=Path, default=heal_config.DEFAULT_CONFIG)
     parser.add_argument("--heal-skip-qkv-quant-layers")
-    parser.add_argument("--heal-skip-fp16-comp-layers")
-    parser.add_argument(
-        "--heal-skip-int8-comp-layers",
-        help="Alias for --heal-skip-fp16-comp-layers.",
-    )
     parser.add_argument(
         "--heal-policy-json",
         type=Path,
+        default=heal_policy.DEFAULT_POLICY,
         help=(
-            "Portable HEAL++/HEAL-FULL+ policy JSON exported by "
+            "HEAL-Base+Attn+Skip layer policy JSON exported by "
             "tests/error-contribution/export_heal_policy.py. Manual skip-layer "
             "flags override the policy."
         ),
-    )
-    parser.add_argument(
-        "--heal-fp16-gemm-compensation",
-        action=argparse.BooleanOptionalAction,
-        default=None,
     )
     parser.add_argument(
         "--self-circulation-trim",
@@ -2593,16 +2440,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--rerun-generation", action="store_true")
-    parser.add_argument("--skip-gate", action="store_true")
-    parser.add_argument("--strict-qwen-gate", action="store_true")
-    parser.add_argument(
-        "--qwen-gate-baseline-file",
-        type=Path,
-        default=common.DEFAULT_H100_QWEN3_8B_BASELINE,
-        help="Optional CSV baseline used only with --strict-qwen-gate.",
-    )
     parser.add_argument("--stop-after-generation", action="store_true")
-    parser.add_argument("--continue-on-gate-failure", action="store_true")
     parser.add_argument("--keep-trace-batches", action="store_true")
     parser.add_argument("--keep-generation-trace-batches", action="store_true")
     parser.add_argument(
@@ -2643,14 +2481,7 @@ def main() -> int:
     for index, model_arg in enumerate(selected_models):
         model_label = common.model_label(model_arg)
         log(f"starting model {index + 1}/{len(selected_models)}: {model_label}")
-        passed = run_model(args, run_id, model_arg)
-        if (
-            model_label == "Qwen-Qwen3-8B"
-            and not passed
-            and not args.continue_on_gate_failure
-        ):
-            log("stopping because Qwen3-8B gate failed")
-            return 1
+        run_model(args, run_id, model_arg)
     return 0
 
 

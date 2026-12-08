@@ -1,80 +1,56 @@
-# Scripts
+# Build and Patch Helpers
 
-## vLLM Patch And Incremental Build
+`vllm_incremental_build.sh` manages standalone patches and the CMake
+incremental build. Prepare the accelerator environment with `memory/ENVS.md`.
 
-Use this after the accelerator environment and editable vLLM install are ready.
-It currently reflects the NVIDIA CUDA workflow, but the scripts directory is
-intentionally platform-neutral so the AMD implementation can replace or adapt
-the internals later without changing the top-level layout. The helper follows
-vLLM's CMake incremental workflow so CUDA/C++ edits rebuild only the affected
-native components.
+## Initial Setup and Incremental Builds
 
-**Warning:** this is not a full rebuild workflow. Do not remove
-`vllm/cmake-build-release/`, run `uv pip install -v -e . --no-build-isolation`,
-or otherwise force a full source rebuild unless explicitly requested. Normal
-iteration should repeat only the incremental `build` step.
-
-`setup`, `configure`, and `all` are guarded because they can mutate the editable
-install or regenerate CMake build configuration. Confirm with the user first,
-then pass `--confirm-setup-or-configure`. The unguarded low-level command is
-only `build`.
+From the repository root:
 
 ```bash
-# One-time editable install using precompiled wheels. This is not a full rebuild.
 scripts/vllm_incremental_build.sh setup --confirm-setup-or-configure
-
-# One-time CMake preset generation and configure.
 scripts/vllm_incremental_build.sh configure --confirm-setup-or-configure
-
-# Repeat after CUDA/C++ edits.
 scripts/vllm_incremental_build.sh build
 ```
 
-Useful knobs:
+`setup` installs build dependencies and the Python editable package from source.
+`configure` generates the release CMake tree, and `build` compiles the native
+components. Later native-code changes need only `build`.
+
+Build artifacts stay in `vllm/cmake-build-release/`; the install target copies
+rebuilt shared libraries into the editable package. Optional settings include
+`JOBS=32`, `TARGET=install`, `PRESET=release`, `PYTHON`, and `VLLM_DIR`.
+
+When the applied HEAL patch provides `csrc/heal_fused/setup.py`, `build`
+also compiles the split/pair GEMM and normalization operators into
+`vllm/_heal_fused_C.so` for the final HEAL serving profile.
+
+CUDA builds need CUTLASS 3.9.2 headers:
 
 ```bash
-JOBS=32 scripts/vllm_incremental_build.sh build
-TARGET=install PRESET=release scripts/vllm_incremental_build.sh build
-VLLM_DIR=/path/to/vllm scripts/vllm_incremental_build.sh configure --confirm-setup-or-configure
+HEAL_CUTLASS_DIR=/path/to/cutlass-3.9.2 \
+  PYTHON=/path/to/venv/bin/python scripts/vllm_incremental_build.sh build
 ```
 
-The build artifacts stay in `vllm/cmake-build-release/`, and the install target
-copies rebuilt shared libraries back into the editable `vllm/` package tree.
+`HEAL_CUDA_ARCH=80` selects A100 and `HEAL_CUDA_ARCH=90` selects H100;
+otherwise the extension detects the visible GPU. ROCm uses hipBLASLt; its CMake
+build commands are in `memory/ENVS.md`.
 
-## Patch Workflow
+## Experiment Patch Selection
 
-Canonical implementation diffs live in `patches/`. Every experiment version,
-including `VLLM_ORIGINAL`, is saved as `patches/VERSION.patch`; the unpatched
-vLLM tree is only the clean base state used before applying one version.
-
-Before an experiment run, apply the version to a clean `vllm/` tree and build:
+Patches in `patches/` are standalone diffs from the pinned vLLM submodule
+commit. Apply one patch, build, run the experiment, then revert:
 
 ```bash
 scripts/vllm_incremental_build.sh prepare-version VLLM_ORIGINAL
-```
-
-Run the experiment while that patch is active, then revert it:
-
-```bash
+# Run the experiment.
 scripts/vllm_incremental_build.sh revert-version
 ```
 
-Useful patch commands:
+`prepare-version` applies the selected patch to a clean vLLM tree and runs
+the incremental build. `apply-version` stops after patch application.
+`list-versions` lists the patch names and `status` shows the current selection.
+`save-version VERSION` saves implementation changes as `patches/VERSION.patch`.
 
-```bash
-scripts/vllm_incremental_build.sh list-versions
-scripts/vllm_incremental_build.sh status
-scripts/vllm_incremental_build.sh apply-version VLLM_LAYERCAST
-scripts/vllm_incremental_build.sh save-version VLLM_LAYERCAST
-```
-
-`apply-version` and `prepare-version` refuse to run unless `vllm/` has no code
-changes. If current edits are the intended implementation, save them first with
-`save-version VERSION`, then return `vllm/` to the clean base before applying a
-patch for a run.
-
-## Generated Outputs
-
-Scripts may help create experiment artifacts, plots, or tables, but those files
-belong under generated-output locations such as `output/`, `figures/`, and
-`tables/`. The `scripts/` directory itself should stay source-only.
+Experiment artifacts belong under `output/`, `figures/`, `tables/`, or the
+runner's output directories. Keep `scripts/` limited to source.

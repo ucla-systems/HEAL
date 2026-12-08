@@ -1,0 +1,73 @@
+{
+  "Qwen-Qwen3-8B__awq": {
+    "base_model": "Qwen/Qwen3-8B",
+    "base_label": "Qwen-Qwen3-8B",
+    "quantized_model": "Qwen/Qwen3-8B-AWQ",
+    "revision": "4da05a8edb55c6046cce958586c33b61da07bb79",
+    "format": "awq"
+  },
+  "Qwen-Qwen3-14B__awq": {
+    "base_model": "Qwen/Qwen3-14B",
+    "base_label": "Qwen-Qwen3-14B",
+    "quantized_model": "Qwen/Qwen3-14B-AWQ",
+    "revision": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+    "format": "awq"
+  },
+  "Qwen-Qwen3-32B__awq": {
+    "base_model": "Qwen/Qwen3-32B",
+    "base_label": "Qwen-Qwen3-32B",
+    "quantized_model": "Qwen/Qwen3-32B-AWQ",
+    "revision": "0499c3ac83fdef8810b907a23894ba91e95eddd8",
+    "format": "awq"
+  },
+  "meta-llama-Llama-3.1-8B-Instruct__awq": {
+    "base_model": "meta-llama/Llama-3.1-8B-Instruct",
+    "base_label": "meta-llama-Llama-3.1-8B-Instruct",
+    "quantized_model": "hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4",
+    "revision": "db1f81ad4b8c7e39777509fac66c652eb0a52f91",
+    "format": "awq"
+  },
+  "deepseek-ai-DeepSeek-R1-Distill-Qwen-14B__awq": {
+    "base_model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B",
+    "base_label": "deepseek-ai-DeepSeek-R1-Distill-Qwen-14B",
+    "quantized_model": "casperhansen/deepseek-r1-distill-qwen-14b-awq",
+    "revision": "bc43ec1bbf08de53452630806d5989208b4186db",
+    "format": "awq"
+  },
+  "Qwen-Qwen3-8B__gptq": {
+    "base_model": "Qwen/Qwen3-8B",
+    "base_label": "Qwen-Qwen3-8B",
+    "quantized_model": "RedHatAI/Qwen3-8B-quantized.w4a16",
+    "revision": "32527053243a382bc56e941c964fc516a5014d39",
+    "format": "compressed-tensors",
+    "symmetric": false
+  },
+  "Qwen-Qwen3-14B__gptq": {
+    "base_model": "Qwen/Qwen3-14B",
+    "base_label": "Qwen-Qwen3-14B",
+    "quantized_model": "RedHatAI/Qwen3-14B-quantized.w4a16",
+    "revision": "98ce4ba52bc02e37e2beb0b0a5f11d7f0e589685",
+    "format": "compressed-tensors"
+  },
+  "Qwen-Qwen3-32B__gptq": {
+    "base_model": "Qwen/Qwen3-32B",
+    "base_label": "Qwen-Qwen3-32B",
+    "quantized_model": "RedHatAI/Qwen3-32B-quantized.w4a16",
+    "revision": "0364e6546d36447655a78bac8ab181572fd6ff24",
+    "format": "compressed-tensors"
+  },
+  "meta-llama-Llama-3.1-8B-Instruct__gptq": {
+    "base_model": "meta-llama/Llama-3.1-8B-Instruct",
+    "base_label": "meta-llama-Llama-3.1-8B-Instruct",
+    "quantized_model": "RedHatAI/Meta-Llama-3.1-8B-Instruct-quantized.w4a16",
+    "revision": "6a426ef8adc0b4b96408001a9628d71f01c9ceca",
+    "format": "gptq"
+  },
+  "deepseek-ai-DeepSeek-R1-Distill-Qwen-14B__gptq": {
+    "base_model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B",
+    "base_label": "deepseek-ai-DeepSeek-R1-Distill-Qwen-14B",
+    "quantized_model": "RedHatAI/DeepSeek-R1-Distill-Qwen-14B-quantized.w4a16",
+    "revision": "90ab462f58256472697848376961c8a5b754b094",
+    "format": "compressed-tensors"
+  }
+}

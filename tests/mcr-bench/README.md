@@ -1,73 +1,40 @@
-# MCR-Bench Tests
+# MCR-Bench paper runs
 
-This directory adapts the active final-hidden-MSE and flip-rate-analysis tests
-to the local MCR-Bench datasets under `MCR-Bench/`.
+The default runner uses the fixed 4,500-question answer comparison and a separate
+100-question MSE panel. It calls the shared final-hidden and flip-rate runners;
+model/tokenizer revisions come from `tests/model_identity.py`.
 
-The wrapper does not duplicate model or vLLM execution logic. It calls:
-
-- `tests/final-hidden-mse/run.py` with `--dataset-kind mcr-bench`
-- `tests/flip-rate-analysis/run.py` with `--answer-parser mcr-bench`
-
-That keeps model selection, batching, HEAL/HEAL++ knobs, and output formats
-aligned with the MedQA tests. MCR-Bench defaults to a 4096-token generation
-budget and the reported configurations: `original_bf16`, `original_fp16`,
-`layercast_tf32`, `layercast_fp32`, `heal_base`, `heal_plus`,
-`heal_plus_plus`, and tuned `heal_full_plus` reported as HEAL-Full. Untuned
-HEAL-Full is still available through explicit mode lists.
-
-## Datasets
-
-- `MCR-Bench/combined_mcr_bench.jsonl` (default `--domains all`)
-- `MCR-Bench/med_data/combined_med_data.jsonl`
-- `MCR-Bench/legal_data/combined_legal_data.jsonl`
-- `MCR-Bench/financial_data/combined_financial_data.jsonl`
-
-Dry run:
+On H100, reconstruct the FP32 generation-hidden reference:
 
 ```bash
-python3.12 tests/mcr-bench/run.py --model qwen3-8b --dry-run
+python3 tests/mcr-bench/protocol.py rebuild-hidden \
+  --output-dir output/mcr-paper-reference-hidden
 ```
 
-Standard ops entrypoint:
+This uses the saved prompt IDs and original batch order, captures generation-time
+`forward.norm.hidden`, and checks that the generated continuation tokens match
+the originals. Copy this reference directory to each GPU machine, then run:
 
 ```bash
-bash tests/ops/05_mcr_bench.sh
+python3 tests/mcr-bench/run.py --run-id paper_a100 --all-models \
+  --generation-dir output/mcr-paper-reference-hidden
 ```
 
-## Output Locations
+Use `paper_h100` and `paper_mi300x` on the other machines. The wrapper prepares
+fixed answer anchors, replays the original 100 questions, then generates all
+4,500 candidate answers. `--dry-run` prints commands.
 
-The default wrapper writes generation artifacts to the final-hidden runner
-location:
+The compact `data/` inputs contain the original prompts, question IDs, final
+answers, candidate evidence and 100-question FP32 token trajectories.
+Qwen3-8B/14B and Llama reference answers combine the H100 FP32 candidate run with
+the unanimous answer elsewhere; Qwen3-32B and DeepSeek use full H100 FP32.
+The 100-question MSE panel has its own question IDs and token trajectories.
+`protocol.py prepare-prompts --output-dir PATH` can materialize the answer anchor
+separately; `score.py` rescores saved generations against it. Registered terminal
+EOS is stripped before parsing; F/F agrees.
 
-```text
-output/final-hidden-mse/<run_id>_<domain>_final_hidden_mse/generation_artifacts/
-```
+FP32 candidate comparisons execute all 4,500 questions. Hidden reconstruction
+uses the fixed generation settings and token trajectories.
 
-The standard `tests/ops/05_mcr_bench.sh` entrypoint instead uses a shared
-portable directory:
-
-```text
-output/mcr-bench/<run_id>/generation_artifacts/
-```
-
-The flip-rate stage then uses that directory as its FP32 LayerCast reference.
-For multi-model runs, each model is stored under the shared generation directory
-using the same model-label subdirectories as `tests/final-hidden-mse`.
-
-Table export is optional. When requested,
-`tests/mcr-bench/build_mse_flip_table.py` writes generated reporting files such
-as:
-
-- `tables/data/mse-flip-rate/final-hidden-mse-mcr-bench-<domain>-<gpu>.csv`
-- `tables/data/mse-flip-rate/answer-flip-rate-mcr-bench-<domain>-<gpu>.csv`
-- `tables/data/execution-time/mcr-bench-<domain>-<gpu>.csv`
-- `tables/mse-flip-rate.tex`
-- `tables/execution-time.tex`
-
-`tables/` is an output destination, not required input data.
-
-## HEAL Policy Reuse
-
-This wrapper forwards `--heal-policy-json` to both underlying runners. Use
-`heal_plus_plus_*` and `heal_full_plus_*` modes for HEAL++ and HEAL-Full+; keep
-`heal_plus_*` and `heal_full_*` for the non-downgraded baselines.
+Per-model MSE and flip metrics are written under
+`tests/final-hidden-mse/results/` and `tests/flip-rate-analysis/results/`.

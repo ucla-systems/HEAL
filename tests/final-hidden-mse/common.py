@@ -20,6 +20,9 @@ from safetensors.torch import safe_open, save_file
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+import heal_config  # noqa: E402
 TEST_DIR = Path(__file__).resolve().parent
 VLLM_DIR = ROOT / "vllm"
 PATCH_SCRIPT = ROOT / "scripts" / "vllm_incremental_build.sh"
@@ -29,12 +32,11 @@ RESULTS_ROOT = TEST_DIR / "results"
 DEFAULT_SUBSET_FILE = (
     ROOT
     / "tests"
-    / "error-contribution"
-    / "subsets"
-    / "medqa_calibration32_seed20260528.jsonl"
+    / "quantized"
+    / "data"
+    / "medqa_test_stratified_random200_seed20260503.jsonl"
 )
 DEFAULT_MCR_BENCH_ROOT = ROOT / "MCR-Bench"
-DEFAULT_H100_QWEN3_8B_BASELINE: Path | None = None
 
 FINAL_HIDDEN_STAGE = "forward.norm.hidden"
 MODEL_ALIASES = {
@@ -663,7 +665,7 @@ def chat_prompt_and_ids(tokenizer: Any, messages: list[dict[str, str]]) -> tuple
 
 
 def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[str, str]:
-    out = dict(env)
+    out = heal_config.clear_env(env)
     for key in (
         "VLLM_VERSION_NAME",
         "VLLM_EXPERIMENT_OUTPUT_DIR",
@@ -676,15 +678,9 @@ def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[s
         "VLLM_SIGNIFICAND_SKIP_CHANNEL_METRIC",
         "HEAL_MODE",
         "HEAL_SKIP_QKV_QUANT_LAYERS",
-        "HEAL_SKIP_INT8_COMP_LAYERS",
-        "HEAL_SKIP_FP16_COMP_LAYERS",
         "HEAL_ALLOW_TRITON_FP32_GEMM",
         "HEAL_FP16_GEMM_COMPENSATION_CHUNK_ROWS",
-        "HEAL_INT8_GEMM_COMPENSATION",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT_CHUNK_ROWS",
         "HEAL_FP16_GEMM_COMPENSATION",
-        "HEAL_INT8_GEMM_STATS_FILE",
         "HEAL_FP32_ATTENTION_OUTPUT",
         "HEAP_V1",
         "HEAP_V1_FP32_OUTPUT_GEMM",
@@ -696,8 +692,6 @@ def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[s
         "HEAP_V1_INT16_V_CACHE_SPLIT_FP16_DOT",
         "HEAP_V1_INT8_GEMM_SPLIT",
         "HEAL_PLUS_SKIP_QKV_QUANT_LAYERS",
-        "HEAL_FULL_SKIP_INT8_COMP_LAYERS",
-        "HEAL_FULL_SKIP_FP16_COMP_LAYERS",
         "TENSOR_TRACE_TENSOR_FILE",
         "VLLM_TENSOR_TRACE_TENSOR_FILE",
         "TENSOR_TRACE_STAGE_REGEX",
@@ -732,23 +726,7 @@ def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[s
             out["HEAL_SKIP_QKV_QUANT_LAYERS"] = str(
                 mode["heal_skip_qkv_quant_layers"]
             )
-        fp16_skip_layers = mode.get("heal_skip_fp16_comp_layers")
-        if fp16_skip_layers is None:
-            fp16_skip_layers = mode.get("heal_skip_int8_comp_layers")
-        if fp16_skip_layers is not None:
-            out["HEAL_SKIP_FP16_COMP_LAYERS"] = str(fp16_skip_layers)
-            # The current HEAL patch still reads this compensation-layer name.
-            out["HEAL_SKIP_INT8_COMP_LAYERS"] = str(fp16_skip_layers)
-        if mode.get("heal_dynamic_int8_gemm_weight") is not None:
-            dynamic_int8 = bool(mode["heal_dynamic_int8_gemm_weight"])
-            out["HEAL_DYNAMIC_INT8_GEMM_WEIGHT"] = "1" if dynamic_int8 else "0"
-            if dynamic_int8:
-                out["HEAL_INT8_GEMM_COMPENSATION"] = "1"
-        if mode.get("heal_fp16_gemm_compensation") is not None:
-            out["HEAL_FP16_GEMM_COMPENSATION"] = (
-                "1" if bool(mode["heal_fp16_gemm_compensation"]) else "0"
-            )
-    return out
+    return heal_config.apply_env(out, mode)
 
 
 def apply_torch_precision(tf32: bool) -> None:
@@ -1556,18 +1534,3 @@ def compute_hidden_mse(
         "sample_mse_file": str(data_dir / "sample_mse.csv"),
     }
     return metrics
-
-
-def load_h100_qwen3_gate_baseline(path: Path | None = None) -> dict[str, float]:
-    values: dict[str, float] = {}
-    if path is None or not path.exists():
-        return values
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        for row in csv.DictReader(handle):
-            if row.get("model") != "Qwen-Qwen3-8B":
-                continue
-            setting = row.get("setting", "")
-            value = row.get("mean_hidden_mse")
-            if setting and value:
-                values[setting] = float(value)
-    return values

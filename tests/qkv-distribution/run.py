@@ -29,9 +29,9 @@ RESULTS_ROOT = TEST_DIR / "results"
 DEFAULT_SUBSET_FILE = (
     ROOT
     / "tests"
-    / "error-contribution"
-    / "subsets"
-    / "medqa_calibration32_seed20260528.jsonl"
+    / "quantized"
+    / "data"
+    / "medqa_test_stratified_random200_seed20260503.jsonl"
 )
 PATCH_NAME = "VLLM_QKV_DISTRIBUTION"
 QKV_TENSOR_NAME = "qkv_absmax_over_absstd.pt"

@@ -1,7 +1,7 @@
 # arith-vs-trunc
 
 Operator/kernel-level truncation analysis for MedQA using the active
-`VLLM_DUMP_TENSORS` patch. It does not modify or require any new vLLM patches.
+`VLLM_DUMP_TENSORS` patch.
 
 ## Scope
 
@@ -12,8 +12,7 @@ self-attention:
   projection, and optional `lm_head`; the BF16 path uses the HEAL cuBLASLt
   FP32-output GEMM op during analysis.
 - Attention: full QKV causal attention using dumped full replay context for K/V.
-  QK and PV are replayed with Triton `tl.dot(..., input_precision="tf32")` rather
-  than dense `torch.matmul`.
+  QK and PV are replayed with Triton `tl.dot(..., input_precision="tf32")`.
 - RoPE: Q and K rotary outputs.
 - RMSNorm: decoder input/post-attention norms, Q/K norms when present, and final
   norm.
@@ -31,13 +30,13 @@ written for the interval plots.
 
 ## Default Run
 
-The default uses the first 8 rows from the error-contribution MedQA calibration
-set, generates exactly 1024 tokens with FP32 LayerCast by using `ignore_eos`, then full-prefill replays
-the exact prompt+generated token trajectory while dumping full replay rows for
-each document. Analysis still only scores the selected generated-token rows, but
-full rows are needed for Attention QK/PV context. Replay dumps are flushed into
-one safetensors segment per document so the trace buffer never holds the full
-run in memory.
+The default uses the first 8 rows from
+`tests/error-contribution/subsets/medqa_calibration32_seed20260528.jsonl`,
+generates exactly 1024 tokens with FP32 LayerCast using `ignore_eos`, then
+full-prefill replays the exact prompt+generated token trajectory while dumping
+full replay rows for each document. Analysis scores the selected generated-token
+rows and uses the full replay rows for Attention QK/PV context. Replay dumps are
+flushed into one safetensors segment per document.
 
 ```bash
 python3.12 tests/arith-vs-trunc/run.py \

@@ -10,5 +10,6 @@ run_cmd python3.12 tests/flip-rate-analysis/run.py \
   --generation-batch-size "$MEDQA_GENERATION_BATCH_SIZE" \
   --modes \
     $MEDQA_OTHER_GENERATE_MODES \
+  --heal-config-json "$HEAL_CONFIG" \
   --heal-policy-json "$HEAL_POLICY" \
   --resume

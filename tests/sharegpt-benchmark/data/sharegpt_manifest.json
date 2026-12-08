@@ -1,0 +1,18 @@
+{
+  "dataset": "anon8231489123/ShareGPT_Vicuna_unfiltered",
+  "revision": "192ab2185289094fc556ec8ce5ce1e8e587154ca",
+  "source_file": "ShareGPT_V3_unfiltered_cleaned_split.json",
+  "source_url": "https://huggingface.co/datasets/anon8231489123/ShareGPT_Vicuna_unfiltered/resolve/192ab2185289094fc556ec8ce5ce1e8e587154ca/ShareGPT_V3_unfiltered_cleaned_split.json",
+  "source_sha256": "35f0e213ce091ed9b9af2a1f0755e9d39f9ccec34ab281cd4ca60d70f6479ba4",
+  "subset_sha256": "6808f5b6515ba8135f29929a2ac2ddfef7c55ba1f63cabba67ebf5054f054346",
+  "serialization": {
+    "ensure_ascii": false,
+    "indent": 2,
+    "trailing_newline": false
+  },
+  "request_sampling": "Pinned vLLM ShareGPTDataset.sample: shuffle with seed 0, tokenizer length filtering, first 1024 eligible requests; preserve original 4096 input ordering.",
+  "selection": {
+    "start": 0,
+    "count": 4096
+  }
+}

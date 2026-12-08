@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Export tuned HEAL++/HEAL-FULL+ layer settings as a portable policy JSON."""
+"""Export tuned HEAL++ QKV-skip settings as a portable policy JSON."""
 
 from __future__ import annotations
 
@@ -53,19 +53,8 @@ def env_entry(result: dict[str, Any]) -> dict[str, Any]:
             "best_k": heal_plus_plus.get("best_k", 0),
             "allowed_mse_ratio": heal_plus_plus.get("allowed_mse_ratio"),
         }
-    heal_full_plus = result.get("heal_full_plus")
-    if isinstance(heal_full_plus, dict):
-        variants["HEAL-FULL+"] = {
-            "selection_order": heal_full_plus.get("best_order", ""),
-            "table_label": "HEAL-FULL",
-            "HEAL_MODE": "full",
-            "HEAL_FP16_GEMM_COMPENSATION": "1",
-            "HEAL_SKIP_FP16_COMP_LAYERS": heal_full_plus.get("best_layers_csv", ""),
-            "HEAL_SKIP_INT8_COMP_LAYERS": heal_full_plus.get("best_layers_csv", ""),
-            "best_k": heal_full_plus.get("best_k", 0),
-            "allowed_mse_ratio": heal_full_plus.get("allowed_mse_ratio"),
-        }
     return variants
+
 
 def build_policy(*, run_id: str, results: list[dict[str, Any]]) -> dict[str, Any]:
     models: dict[str, Any] = {}

@@ -1,0 +1,9 @@
+# Install the repository's editable, patched vLLM separately using memory/ENVS.md.
+# Avoid lighteval[extended_tasks]: it pins an OpenAI client incompatible with vLLM.
+lm_eval[ifeval,ruler]==0.4.9.2
+lighteval==0.10.0
+# LightEval's vLLM backend imports these even for single-GPU synchronous runs.
+# Match the repository's pinned CUDA test dependencies without installing vllm extras.
+ray==2.48.0
+more-itertools==10.5.0
+transformers==4.57.6

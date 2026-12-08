@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shared helpers for applying tuned HEAL++/HEAL-FULL+ layer policies."""
+"""Layer policies for the paper's HEAL-Base+Attn+Skip ablation."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from typing import Any
+
+DEFAULT_POLICY = Path(__file__).resolve().parent / "configs" / "heal_attn_skip.json"
 
 
 def _resolve_path(path: str | Path, *, root: Path) -> Path:
@@ -22,26 +24,6 @@ def load_heal_policy(path: str | Path | None, *, root: Path) -> dict[str, Any] |
     return payload
 
 
-def _env_from_tuning_result(result: dict[str, Any]) -> dict[str, Any]:
-    heal_plus_plus = result.get("heal_plus_plus", {})
-    heal_full_plus = result.get("heal_full_plus", {})
-    return {
-        "HEAL++": {
-            "selection_order": heal_plus_plus.get("best_order", ""),
-            "HEAL_MODE": "plus",
-            "HEAL_SKIP_QKV_QUANT_LAYERS": heal_plus_plus.get("best_layers_csv", ""),
-        },
-        "HEAL-FULL+": {
-            "selection_order": heal_full_plus.get("best_order", ""),
-            "table_label": "HEAL-FULL",
-            "HEAL_MODE": "full",
-            "HEAL_FP16_GEMM_COMPENSATION": "1",
-            "HEAL_SKIP_FP16_COMP_LAYERS": heal_full_plus.get("best_layers_csv", ""),
-            "HEAL_SKIP_INT8_COMP_LAYERS": heal_full_plus.get("best_layers_csv", ""),
-        },
-    }
-
-
 def _model_entry_candidates(policy: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     models = policy.get("models", policy)
     if isinstance(models, dict):
@@ -50,26 +32,6 @@ def _model_entry_candidates(policy: dict[str, Any]) -> list[tuple[str, dict[str,
             for key, value in models.items()
             if isinstance(value, dict)
         ]
-    if isinstance(models, list):
-        entries: list[tuple[str, dict[str, Any]]] = []
-        for result in models:
-            if not isinstance(result, dict):
-                continue
-            label = str(result.get("model_label") or result.get("model") or "")
-            if not label:
-                continue
-            entries.append(
-                (
-                    label,
-                    {
-                        "model_arg": result.get("model_arg"),
-                        "model_label": label,
-                        "model_id": result.get("model_id"),
-                        "variants": _env_from_tuning_result(result),
-                    },
-                )
-            )
-        return entries
     return []
 
 
@@ -84,8 +46,6 @@ def _variant_aliases(name: str) -> tuple[str, ...]:
     normalized = name.strip().lower().replace("_", "-")
     if normalized == "heal++":
         return ("HEAL++", "heal_plus_plus", "heal++")
-    if normalized in {"heal-full+", "heal-full-plus", "heal-fullplus"}:
-        return ("HEAL-FULL+", "heal_full_plus", "HEAL-Full+", "heal-full-plus")
     return (name,)
 
 

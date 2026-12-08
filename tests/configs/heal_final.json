@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "description": "All-layer HEAL configuration with grouped INT16 KV and dual-FP16 GEMM compensation.",
+  "env": {
+    "HEAL_ALLOW_TRITON_FP32_GEMM": "0",
+    "HEAL_KV_MULAW_LAYERS": "0",
+    "HEAL_MODE": "full",
+    "HEAL_Q_FP32_NORMALIZED_SPLIT": "1",
+    "HEAL_Q_FP32_SPLIT": "0",
+    "HEAL_SKIP_QKV_QUANT_LAYERS": "",
+    "VLLM_HEAL_KV_GROUP_SCALE": "1",
+    "HEAL_FUSED_STACKED_MAX_M": "256"
+  },
+  "models": {
+    "Qwen/Qwen3-8B": {
+      "env": {
+        "HEAL_KV_KEY_CENTERS_FILE": "tests/configs/calibration/qwen3-8b/centers.safetensors",
+        "HEAL_KV_KEY_CENTERS_SHA256": "1b667aa266fb2516aec3c399ff6b6fe5a007a4f6f844af97946041d8f0b213a7",
+        "HEAL_KV_CHANNEL_SCALES_FILE": "tests/configs/calibration/qwen3-8b/channel_scales.safetensors",
+        "HEAL_KV_CHANNEL_SCALES_SHA256": "1ccda0d26767022a3e2788aabf12486c7cf5e87ade91854132e894272fcc3f19"
+      }
+    },
+    "Qwen/Qwen3-14B": {
+      "env": {
+        "HEAL_KV_KEY_CENTERS_FILE": "tests/configs/calibration/qwen3-14b/centers.safetensors",
+        "HEAL_KV_KEY_CENTERS_SHA256": "8d6afc8ce33069243ee265587211cba7e667050ceff72b499f72cb8ec9c6a748",
+        "HEAL_KV_CHANNEL_SCALES_FILE": "tests/configs/calibration/qwen3-14b/channel_scales.safetensors",
+        "HEAL_KV_CHANNEL_SCALES_SHA256": "4895feb093517c7810ba28f045539e35ef3cc1825f73605269912efee2ef4445"
+      }
+    },
+    "Qwen/Qwen3-32B": {
+      "env": {
+        "HEAL_KV_KEY_CENTERS_FILE": "tests/configs/calibration/qwen3-32b/centers.safetensors",
+        "HEAL_KV_KEY_CENTERS_SHA256": "35533b87797596812795de0fe12dd1c17a100d4126e3c7f6be02cb147be31267",
+        "HEAL_KV_CHANNEL_SCALES_FILE": "tests/configs/calibration/qwen3-32b/channel_scales.safetensors",
+        "HEAL_KV_CHANNEL_SCALES_SHA256": "97a607c3c3a7c04b40455990cb82b08364b9fa737fa8e87b0e557f840571a962"
+      }
+    },
+    "meta-llama/Llama-3.1-8B-Instruct": {
+      "env": {
+        "HEAL_KV_KEY_CENTERS_FILE": "tests/configs/calibration/llama-3.1-8b-instruct/centers.safetensors",
+        "HEAL_KV_KEY_CENTERS_SHA256": "3432b127e19a0d34f07d049f46529bbb44a11a7be598123356a42e4628c3ce51",
+        "HEAL_KV_CHANNEL_SCALES_FILE": "tests/configs/calibration/llama-3.1-8b-instruct/channel_scales.safetensors",
+        "HEAL_KV_CHANNEL_SCALES_SHA256": "69a50976cd0237d287db477b61ad57a3e9000f4438a0b51466274fde9b28ac1f"
+      }
+    },
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B": {
+      "env": {
+        "HEAL_KV_KEY_CENTERS_FILE": "tests/configs/calibration/deepseek-r1-distill-qwen-14b/centers.safetensors",
+        "HEAL_KV_KEY_CENTERS_SHA256": "544478c339280a3169ac2f9256e5fbac3174327f61503da9929886d0e7c8ff9f",
+        "HEAL_KV_CHANNEL_SCALES_FILE": "tests/configs/calibration/deepseek-r1-distill-qwen-14b/channel_scales.safetensors",
+        "HEAL_KV_CHANNEL_SCALES_SHA256": "66d796bfb3ac936931cc1e36b96fa8f1c9136684fe03c77c69d9de22c292940e"
+      }
+    }
+  }
+}

@@ -1,6 +1,12 @@
 # error-contribution
 
-MedQA residual/KV error-contribution replay runner. It uses the FP32 LayerCast generation artifacts from `tests/final-hidden-mse`. The sampled diagnostic path can sample generated-token positions with a fixed seed; HEAL-family attribution should use `--full-replay-attribution` with `--max-replay-tokens-per-doc 1024` so prefix-KV means are computed from complete per-document token prefixes.
+MedQA residual/KV error-contribution replay and HEAL-Base+Attn+Skip policy
+selection. The paper uses the fixed 32-question calibration panel and an
+independent eight-question validation panel in `subsets/`, with FP32 LayerCast
+generation artifacts from `tests/final-hidden-mse`.
+
+Calibration uses `--full-replay-attribution --max-replay-tokens-per-doc 1024`
+so prefix-KV means use complete per-document token prefixes.
 
 The FP32 LayerCast reference stores selected rows for:
 
@@ -25,71 +31,33 @@ The current contribution model is fit per layer from per-token scalar rows:
 
 Here `attention_delta_mse` and `mlp_delta_mse` are `MSE(after - before)`. The reported cross term is `E[before * (after - before)]`, computed from `mean_product - before_mse`. `prefix_kv_mse` is a within-document prefix mean and includes the token's own KV row. The local fits use normalized Theil-Sen slopes with a non-negative weighted-median intercept. MSE jump outliers are excluded before fitting and plotting layer MSE.
 
-The sampled path and PDF diagnostics are useful for quick checks. With `--write-pdfs`, the runner can also write `*_residual_mse_diagnostics.pdf` and `*_local_propagation_regression_diagnostics.pdf` under `figures/<gpu>/error-contribution/<model>/`.
-
-Dry-run plan check:
+Run calibration, validation and policy export:
 
 ```bash
-python tests/error-contribution/run.py \
-  --model qwen3-8b \
-  --limit 2 \
-  --dry-run
+export REF_GEN_DIR=output/final-hidden-mse/<reference_run>/generation_artifacts
+export EC_RUN=calibration32
+export TUNE_RUN=heal_attn_skip_validation8
+bash tests/ops/02_error_contribution_policy.sh
 ```
 
-Full run example:
+Start from a clean `vllm/` checkout with incremental-build patches reverted. The script applies one selected patch, runs the requested modes, then reverts the patch. Default reference/BF16/FP16 modes use `VLLM_ERROR_CONTRIBUTION`; `heal_base` and `heal_plus` use the additional `VLLM_ERROR_CONTRIBUTION_HEAL` patch and should be run separately from the reference/BF16/FP16 modes.
+
+If calibration CSVs already exist, use the same `REF_GEN_DIR`, `EC_RUN` and
+`TUNE_RUN` values and run only validation/export:
 
 ```bash
-python tests/error-contribution/run.py \
-  --all-models \
-  --reference-generation-dir output/final-hidden-mse/<reference_run>/generation_artifacts \
-  --run-id error_contribution_$(date -u +%Y%m%dT%H%M%SZ)
+bash tests/ops/02b_heal_policy_tuning.sh
 ```
 
-Before running, `vllm/` must be clean and no incremental-build patch should be active. The script applies one selected patch, runs the requested modes, then reverts the patch. Default reference/BF16/FP16 modes use `VLLM_ERROR_CONTRIBUTION`; `heal_base`, `heal_plus`, and `heal_full` use the additional `VLLM_ERROR_CONTRIBUTION_HEAL` patch and should be run separately from the reference/BF16/FP16 modes.
+`tune_heal_variants.py` searches initial layer prefixes `0..k-1` that skip QKV
+protection. A candidate passes when its validation8 median final-hidden MSE is
+at most 1.2x the HEAL-Base+Attn baseline. The paper prefixes are 11/14/13/5/15
+layers for Qwen3-8B/14B/32B, Llama-8B and DeepSeek-14B, recorded in
+`tests/configs/heal_attn_skip.json`.
 
-## HEAL Variant Tuning
-
-`tune_heal_variants.py` is the canonical selector for HEAL++ and HEAL-FULL+ layer downgrades. It reads the calibration matrix selected by `--contribution-run-id` and uses `medqa_validation8_seed20260528.jsonl` as the held-out MSE validation set.
-
-The current selection rule uses variant-specific median final-hidden-MSE budgets relative to the non-downgraded baseline for the same mode: 1.2x for HEAL++ and 1.5x for HEAL-FULL+. For each candidate `k`, the tuner evaluates two downgrade orders:
-
-- `prefix`: degrade layer indices `0..k-1`.
-- `calibration_low`: degrade the `k` lowest-contribution layers from the calibration matrix (`attention + kv` share for HEAL++, MLP share for HEAL-FULL+).
-
-The search treats a `k` as feasible when either order stays within that variant median-MSE budget, and records the lower-MSE passing order as `best_order`. It probes `k=4` first, doubles while feasible, then binary-searches the bracket between the largest feasible probe and the first failed probe; if `k=4` fails, it binary-searches below 4. Outputs include `validation_evaluations.csv`, `selection_orders.csv`, `heal_variant_tuning.json`, `heal_variant_env.json`, and a run-level `heal_variant_tuning_summary.csv`.
-
-Example:
-
-```bash
-python3.12 tests/error-contribution/tune_heal_variants.py   --all-models   --reference-generation-dir output/final-hidden-mse/<reference_run>/generation_artifacts
-```
-
-## Streaming HEAL Attribution
-
-Recommended HEAL-family run shape for one model:
-
-```bash
-python3.12 tests/error-contribution/run.py \
-  --model qwen3-8b \
-  --run-id error_contribution_streaming_YYYYMMDD \
-  --full-replay-attribution \
-  --limit 10 \
-  --max-replay-tokens-per-doc 1024 \
-  --prefill-batch-size 10 \
-  --prefill-token-budget 10240 \
-  --candidate-modes heal_base heal_plus heal_full \
-  --cleanup-trace-batches
-```
-
-For large models, run the reference first with `--skip-candidates`, then run HEAL-family candidates with `--skip-reference --cleanup-trace-batches`. This keeps only manifests and compact CSV/PNG outputs under `output/error-contribution`.
-
-For memory-heavy runs, candidates can also be run one mode at a time with `--skip-reference`; keep `reference_batches` until the last candidate finishes, then remove the remaining temporary `reference_batches` and `mse_batches` directories.
-
-
-Policy export for other machines:
-
-```bash
-python3.12 tests/error-contribution/export_heal_policy.py   --tuning-run-id heal_variant_tuning_pluspp1p2_fullplus1p5_YYYYMMDD   --output tests/error-contribution/policies/heal_variant_tuning_pluspp1p2_fullplus1p5_YYYYMMDD.json
-```
-
-Policy JSON files under `tests/error-contribution/policies/` are generated local artifacts and are not committed. Copy only the exported JSON to another machine and pass it as `--heal-policy-json`; the downstream runners will apply the per-model settings to `heal_plus_plus_*` and `heal_full_plus_*` modes.
+Validation writes `validation_evaluations.csv`, `selection_orders.csv`,
+`heal_variant_tuning.json`, `heal_variant_env.json`, and a run-level summary.
+Exported policy JSONs under `tests/error-contribution/policies/` are generated
+artifacts. Pass one with `--heal-policy-json` to reproduce the selected
+`heal_plus_plus_*` ablation. Final `heal_full_*` uses the independent all-layer
+configuration in `tests/configs/heal_final.json`.

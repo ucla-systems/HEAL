@@ -9,5 +9,4 @@ run_cmd python3.12 tests/final-hidden-mse/run.py \
   --limit "$MEDQA_LIMIT" \
   --max-new-tokens "$MEDQA_MAX_NEW_TOKENS" \
   --no-generation-enforce-eager \
-  --resume \
-  --skip-gate
+  --resume

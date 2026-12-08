@@ -8,15 +8,14 @@ selected MedQA subset for each selected model, and records the per-token
 passed directly into `self.attn(q, k, v)`. Q/K are captured after Q/K norm and
 RoPE where those operations exist; V is the corresponding projection-split V.
 The hook locations mirror the attention-feeding Q/K/V positions used by
-`VLLM_DUMP_TENSORS`, but this patch stores only scalar dynamic-range statistics
-instead of full tensors.
+`VLLM_DUMP_TENSORS`. This patch stores scalar dynamic-range statistics.
 
 Default setup:
 
 - models: Qwen3-8B, Qwen3-14B, Qwen3-32B, Llama-3.1-8B-Instruct,
   DeepSeek-R1-Distill-Qwen-14B
-- dataset: `tests/error-contribution/subsets/medqa_calibration32_seed20260528.jsonl`
-  by default; pass `--subset-file` for MedQA-200
+- dataset: `tests/quantized/data/medqa_test_stratified_random200_seed20260503.jsonl`,
+  the paper's fixed MedQA-200 panel; default `--doc-limit 200` uses every question
 - dtype: BF16
 - execution: `enforce_eager=True`, CUDA graph disabled, V1 multiprocessing disabled
 - default max generated tokens per document: 4096
@@ -29,7 +28,7 @@ python tests/qkv-distribution/run.py \
   --run-id qkv_distribution_$(date -u +%Y%m%dT%H%M%SZ)
 ```
 
-Smoke plan without applying vLLM patches or launching GPU code:
+Print the execution plan:
 
 ```bash
 python tests/qkv-distribution/run.py --model qwen3-8b --doc-limit 1 --dry-run

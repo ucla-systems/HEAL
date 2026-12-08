@@ -14,25 +14,45 @@ Default setup:
 - `--max-num-batched-tokens 8192`
 - `--max-num-seqs 256`
 - request rate: `inf`
-- cases: Original FP16/BF16, LayerCast FP32/TF32, HEAL base/plus/full
-- all cases, including Original FP16/BF16, pass `--attention-backend TRITON_ATTN`
-- all HEAL-Full cases use `HEAL_FP16_GEMM_COMPENSATION=1` for the FP16
-  compensation GEMM path, decomposing `x` as `x1 * 32 + x2 / 32`.
-- runner-level `--heal-skip-qkv-quant-layers` materializes HEAL++ by selecting
-  HEAL+ layers that fall back to HEAL attention/QKV handling. Runner-level
-  `--heal-skip-fp16-comp-layers` materializes HEAL-FULL+ by selecting
-  HEAL-Full layers that fall back to HEAL+ MLP handling; it also exports the
-  patch runtime alias `HEAL_SKIP_INT8_COMP_LAYERS`.
+- cases: Original BF16, LayerCast FP32/TF32, HEAL-Base,
+  HEAL-Base+Attn, HEAL-Base+Attn+Skip, and full HEAL (`heal_full`)
+- all cases pass `--attention-backend TRITON_ATTN`
+- full HEAL uses the calibrated grouped-KV preset with FP16 compensation
+  on every layer
 
-Run the full experiment:
+The default input is built automatically when missing. To prepare it separately
+or reuse a downloaded full source:
 
 ```bash
-python tests/sharegpt-benchmark/run.py \
-  --all-models \
-  --run-id sharegpt_$(date -u +%Y%m%dT%H%M%SZ)
+python3 tests/sharegpt-benchmark/prepare_data.py
+# or add --source /path/to/ShareGPT_V3_unfiltered_cleaned_split.json
 ```
 
-Smoke/dry-run without starting vLLM:
+`data/sharegpt_manifest.json` pins the upstream revision and SHA256. The paper
+input is its first 4,096 conversations in the original order, serialized with
+UTF-8 / indent 2 / no trailing newline. Rebuilding reproduces the archived
+29,537,958-byte file exactly (SHA256
+`6808f5b6515ba8135f29929a2ac2ddfef7c55ba1f63cabba67ebf5054f054346`).
+The pinned vLLM sampler then shuffles with seed 0, applies the model tokenizer's
+length filters, and selects 1,024 requests. Duplicate conversation IDs in the
+source are retained. A custom `--dataset-json` runs on the supplied input;
+the matrix manifest and serving results record its actual SHA256.
+
+Model weights and both server/client tokenizers use `tests/model_identity.py`'s
+fixed snapshots. The serving client receives a local tokenizer snapshot.
+
+Run the paper's three repetitions on each GPU:
+
+```bash
+SHAREGPT_RUN=paper_a100 bash tests/ops/04_sharegpt_tables.sh
+```
+
+Use `paper_h100` and `paper_mi300x` on the other machines. The wrapper writes
+`paper_a100_r1`, `_r2`, and `_r3` summaries. Report the mean of the three
+`official_mean_tpot_ms` values, with SEM = sample standard deviation / √3.
+A single execution is available through `run.py`.
+
+Print the serving benchmark plan:
 
 ```bash
 python tests/sharegpt-benchmark/run.py \
@@ -49,6 +69,20 @@ Aggregated JSON/CSV results go under
 column `GPU Memory (GiB)`.
 
 
-## HEAL Policy Reuse
+## Final HEAL configuration
 
-`heal_plus_plus` and `heal_full_plus` are the policy-applied ShareGPT cases for HEAL++ and HEAL-FULL+. Pass `--heal-policy-json tests/error-contribution/policies/<run>.json` to load per-model skip-layer lists. The baseline `heal_plus` and `heal_full` cases remain non-downgraded unless explicit manual skip-layer flags are supplied. In paper tables, the compact `HEAL-Full` row may be populated from the tuned `heal_full_plus` case when reporting HEAL-FULL+. The LaTeX memory column is `GPU Memory (GiB)`.
+`--heal-config-json tests/configs/heal_final.json` selects the final paper
+configuration and its calibration files. Full HEAL uses grouped INT16 KV and
+FP16 GEMM compensation on every layer. Resolved settings are recorded with the
+run outputs.
+
+`--heal-policy-json tests/configs/heal_attn_skip.json` is independent of the
+final preset and applies only to the `heal_plus_plus` ablation.
+
+The lower-level `run_sharegpt_serving.py` accepts the same `--heal-config-json`
+option. `--heal-mode full` selects final HEAL.
+
+The shared preset records the `serving` execution profile here: it keeps the
+architecture defaults for pair GEMM and pre-split normalization. Numerical
+MSE/flip/quality/quantized runs use the same algorithm and calibration files
+with pair GEMM and pre-split normalization disabled and exact splitting enabled.

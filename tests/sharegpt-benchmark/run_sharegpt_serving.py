@@ -18,6 +18,11 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+import heal_config  # noqa: E402
+import model_identity  # noqa: E402
+from prepare_data import sha256 as file_sha256
 OUTPUT_DIR = ROOT / "output"
 VLLM_CWD = ROOT / "vllm"
 
@@ -25,7 +30,6 @@ PERFORMANCE_VERSIONS = (
     "VLLM_ORIGINAL",
     "VLLM_LAYERCAST",
     "VLLM_HEAL",
-    "VLLM_SUMMARIZED",
 )
 
 MODEL_ALIASES = {
@@ -175,64 +179,22 @@ def normalize_dtype_for_version(version: str, dtype: str) -> str:
     return dtype
 
 
-def normalize_dtype_for_precision_options(
-    version: str,
-    dtype: str,
-    *,
-    significand_bits: int | None = None,
-    layercast_fp32: bool = False,
-) -> str:
-    if version == "VLLM_SUMMARIZED" and (
-        significand_bits is not None or layercast_fp32
-    ):
-        normalized = dtype.lower()
-        if normalized == "auto":
-            return "float32"
-        if normalized not in {"float", "float32"}:
-            raise ValueError(
-                "VLLM_SUMMARIZED LayerCast/Significand modes support only "
-                f"dtype=auto or dtype=float32; requested dtype={dtype!r}."
-            )
-    return normalize_dtype_for_version(version, dtype)
-
 
 def set_common_env(
     *,
     version: str,
     output_dir: Path,
-    layercast_fp32: bool = False,
-    significand_bits: int | None = None,
     heal_plus_skip_qkv_layers: str | None = None,
-    heal_full_skip_int8_layers: str | None = None,
-    heal_full_skip_fp16_layers: str | None = None,
     heal_mode: str | None = None,
-    heal_dynamic_int8_gemm_weight: bool = False,
-    heal_fp16_gemm_compensation: bool = False,
+    final_config: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    env = dict(os.environ)
+    env = heal_config.clear_env(dict(os.environ))
     env["VLLM_VERSION_NAME"] = version
     env["VLLM_EXPERIMENT_OUTPUT_DIR"] = str(output_dir)
     env.setdefault("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "0")
     env.setdefault("VLLM_FLOAT32_MATMUL_PRECISION", "highest")
 
-    heal_full_skip_layers = heal_full_skip_fp16_layers or heal_full_skip_int8_layers
-
-    if heal_dynamic_int8_gemm_weight and heal_fp16_gemm_compensation:
-        raise ValueError(
-            "HEAL dynamic INT8 GEMM weight and FP16 GEMM compensation "
-            "are mutually exclusive."
-        )
-    if significand_bits is not None:
-        if version != "VLLM_SUMMARIZED":
-            raise ValueError("--significand-bits is only supported by VLLM_SUMMARIZED")
-        bits_value = str(significand_bits)
-        env["VLLM_SIGNIFICAND_BITS"] = bits_value
-        env.setdefault("VLLM_SIGNIFICAND_BOUNDARY_SET", "all")
-
     if version == "VLLM_LAYERCAST":
-        env["VLLM_LAYERCAST_FORCE_FP32"] = "1"
-        env["VLLM_DISABLE_COMPILE_CACHE"] = "1"
-    elif version == "VLLM_SUMMARIZED" and (significand_bits is not None or layercast_fp32):
         env["VLLM_LAYERCAST_FORCE_FP32"] = "1"
         env["VLLM_DISABLE_COMPILE_CACHE"] = "1"
     elif version == "VLLM_HEAL":
@@ -241,18 +203,8 @@ def set_common_env(
         env["HEAL_MODE"] = heal_mode_value
         if heal_plus_skip_qkv_layers:
             env["HEAL_SKIP_QKV_QUANT_LAYERS"] = heal_plus_skip_qkv_layers
-        if heal_full_skip_layers:
-            env["HEAL_SKIP_FP16_COMP_LAYERS"] = heal_full_skip_layers
-            env["HEAL_SKIP_INT8_COMP_LAYERS"] = heal_full_skip_layers
-        if heal_dynamic_int8_gemm_weight:
-            env["HEAL_DYNAMIC_INT8_GEMM_WEIGHT"] = "1"
-            env["HEAL_INT8_GEMM_COMPENSATION"] = "1"
-        if heal_fp16_gemm_compensation or (
-            heal_mode_value == "full" and not heal_dynamic_int8_gemm_weight
-        ):
-            env["HEAL_FP16_GEMM_COMPENSATION"] = "1"
 
-    return env
+    return heal_config.apply_env(env, {"heal_config": final_config})
 
 
 def _free_port() -> int:
@@ -312,14 +264,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--server-timeout-sec", type=int, default=900)
     parser.add_argument("--port", type=int)
     parser.add_argument("--enforce-eager", action="store_true")
-    parser.add_argument("--layercast-fp32", action="store_true")
-    parser.add_argument("--significand-bits", type=int)
     parser.add_argument("--heal-mode", choices=["base", "plus", "full"])
-    parser.add_argument("--heal-dynamic-int8-gemm-weight", action="store_true")
-    parser.add_argument("--heal-fp16-gemm-compensation", action="store_true")
+    parser.add_argument("--heal-config-json", type=Path, default=heal_config.DEFAULT_CONFIG)
     parser.add_argument("--heal-plus-skip-qkv-layers")
-    parser.add_argument("--heal-full-skip-fp16-layers")
-    parser.add_argument("--heal-full-skip-int8-layers")
     parser.add_argument("--output-name")
     return parser.parse_args()
 
@@ -342,6 +289,9 @@ def _server_cmd(args: argparse.Namespace, port: int, dtype: str) -> list[str]:
         "--port",
         str(port),
     ]
+    identity = model_identity.llm_kwargs(resolve_model(args.model))
+    for key, value in identity.items():
+        cmd.extend(["--" + key.replace("_", "-"), value])
     attention_backend = args.attention_backend
     if attention_backend is None:
         attention_config = attention_config_for_run(
@@ -360,7 +310,8 @@ def _server_cmd(args: argparse.Namespace, port: int, dtype: str) -> list[str]:
     return cmd
 
 
-def _benchmark_cmd(args: argparse.Namespace, run_dir: Path, port: int, served_name: str) -> list[str]:
+def _benchmark_cmd(args: argparse.Namespace, run_dir: Path, port: int, served_name: str,
+                   tokenizer_path: str | None = None) -> list[str]:
     cmd = [
         sys.executable,
         "-m",
@@ -370,6 +321,8 @@ def _benchmark_cmd(args: argparse.Namespace, run_dir: Path, port: int, served_na
         "--model",
         served_name,
     ]
+    if tokenizer_path is not None:
+        cmd.extend(["--tokenizer", tokenizer_path])
     if args.dataset_json is not None:
         cmd.extend(
             [
@@ -428,34 +381,26 @@ def main() -> None:
             f"{args.version} is not a performance version. "
             f"Use one of: {', '.join(PERFORMANCE_VERSIONS)}"
         )
-    if args.heal_dynamic_int8_gemm_weight and args.heal_fp16_gemm_compensation:
-        raise ValueError(
-            "--heal-dynamic-int8-gemm-weight and "
-            "--heal-fp16-gemm-compensation are mutually exclusive"
-        )
-
-    dtype = normalize_dtype_for_precision_options(
-        args.version,
-        args.dtype,
-        significand_bits=args.significand_bits,
-        layercast_fp32=args.layercast_fp32,
-    )
+    dtype = normalize_dtype_for_version(args.version, args.dtype)
 
     run_dir = output_path(
         "sharegpt_serving", args.output_name or f"{args.version}_{int(time.time())}"
     )
     run_dir.mkdir(parents=True, exist_ok=True)
+    final_config = heal_config.for_mode(
+        resolve_model(args.model),
+        "heal_full" if args.version == "VLLM_HEAL"
+        and _normalize_heal_mode(args.heal_mode) == "full"
+        else "other",
+        args.heal_config_json,
+        profile="serving",
+    )
     env = set_common_env(
+        final_config=final_config,
         version=args.version,
         output_dir=run_dir,
-        layercast_fp32=args.layercast_fp32,
-        significand_bits=args.significand_bits,
         heal_mode=args.heal_mode,
-        heal_dynamic_int8_gemm_weight=args.heal_dynamic_int8_gemm_weight,
-        heal_fp16_gemm_compensation=args.heal_fp16_gemm_compensation,
         heal_plus_skip_qkv_layers=args.heal_plus_skip_qkv_layers,
-        heal_full_skip_fp16_layers=args.heal_full_skip_fp16_layers,
-        heal_full_skip_int8_layers=args.heal_full_skip_int8_layers,
     )
     env["VLLM_USE_V1"] = "1"
 
@@ -466,7 +411,8 @@ def main() -> None:
     benchmark_log = run_dir / "benchmark.log"
     official_metrics = run_dir / "official_serving_metrics.json"
     server_cmd = _server_cmd(args, port, dtype)
-    bench_cmd = _benchmark_cmd(args, run_dir, port, served_name)
+    tokenizer_path = model_identity.tokenizer_snapshot(served_name)
+    bench_cmd = _benchmark_cmd(args, run_dir, port, served_name, tokenizer_path)
 
     proc: subprocess.Popen[Any] | None = None
     failure: Exception | None = None
@@ -509,11 +455,15 @@ def main() -> None:
                     "version": args.version,
                     "model": args.model,
                     "resolved_model": resolve_model(args.model),
+                    **model_identity.metadata(resolve_model(args.model)),
+                    "tokenizer_snapshot": tokenizer_path,
                     "dataset": "sharegpt" if args.dataset_json else "random_serving_smoke",
+                    "dataset_sha256": file_sha256(args.dataset_json) if args.dataset_json else None,
                     "benchmark_mode": "official_vllm_bench_serve",
                     "dtype": dtype,
                     "requested_dtype": args.dtype,
                     "heal_mode": args.heal_mode if args.version == "VLLM_HEAL" else None,
+                    "heal_config": final_config,
                     "error": f"{type(failure).__name__}: {failure}",
                     "server_log": str(server_log),
                     "benchmark_log": str(benchmark_log),
@@ -540,11 +490,15 @@ def main() -> None:
         "version": args.version,
         "model": args.model,
         "resolved_model": resolve_model(args.model),
+        **model_identity.metadata(resolve_model(args.model)),
+        "tokenizer_snapshot": tokenizer_path,
         "dataset": "sharegpt" if args.dataset_json else "random_serving_smoke",
+        "dataset_sha256": file_sha256(args.dataset_json) if args.dataset_json else None,
         "benchmark_mode": "official_vllm_bench_serve",
         "dtype": dtype,
         "requested_dtype": args.dtype,
         "heal_mode": args.heal_mode if args.version == "VLLM_HEAL" else None,
+        "heal_config": final_config,
         "prompt_count": args.max_prompts,
         "max_model_len": args.max_model_len,
         "max_tokens": args.max_tokens,

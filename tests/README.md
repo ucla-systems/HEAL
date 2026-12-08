@@ -1,8 +1,7 @@
-# Active Test Runners
+# Paper Experiment Runners
 
-This directory contains the active experiment runners. It is a runbook for
-launching tests and understanding where their outputs go; generated figures and
-tables are not required input data.
+This directory contains the paper experiment runners. This runbook documents
+their commands, inputs, and output locations.
 
 ## Model Set
 
@@ -13,6 +12,10 @@ Unless a task says otherwise, the reported five-model set is:
 - `qwen3-32b`
 - `llama-3.1-8b-instruct`
 - `deepseek-r1-distill-qwen-14b`
+
+`tests/model_identity.py` fixes the final campaign's model and tokenizer
+snapshots. MSE, flip-rate and serving pass these revisions to the actual model
+loaders and record them in worker configurations and results.
 
 ## Output Locations
 
@@ -25,8 +28,20 @@ Runners create artifacts in these locations:
 - `figures/<gpu_slug>/...`: generated plots from figure builders.
 - `tables/...`: generated CSV/JSON/LaTeX table exports from table builders.
 
-`figures/` and `tables/` are reporting destinations. They can be regenerated
-from completed run artifacts and do not need to exist before the core tests run.
+Plot and table builders generate `figures/` and `tables/` from completed run
+artifacts for reporting.
+
+## Final HEAL Configuration
+
+`tests/configs/heal_final.json` selects the five-model grouped INT16 calibration
+and full dual-FP16 GEMM compensation. The MSE, flip-rate, and serving runners
+share it through `--heal-config-json`. Its calibration files are checked-in
+inputs under `tests/configs/calibration/`.
+
+The default `heal_full` cases mean final **HEAL**, protecting every layer.
+`heal_plus_plus` means **HEAL-Base+Attn+Skip**, using the independent fixed
+prefixes in `tests/configs/heal_attn_skip.json`. Only extra QKV protection is
+skipped; Transformer layers still execute.
 
 ## Common Workflow
 
@@ -46,9 +61,7 @@ scripts/vllm_incremental_build.sh build
 scripts/vllm_incremental_build.sh revert-version
 ```
 
-All reported native FP16/BF16, LayerCast, HEAL, and replay paths should record
-Triton attention provenance. Native rows without that provenance should be
-rerun before they are used in reports.
+Native FP16/BF16, LayerCast, HEAL, and replay paths use Triton Attention.
 
 ## Runners
 
@@ -95,6 +108,12 @@ Standard ops wrapper:
 bash tests/ops/05_mcr_bench.sh
 ```
 
+The default paper workflow uses the fixed 4,500-question answer reference and
+replays a separate original 100-question MSE panel. Rebuild its generation hidden
+on H100 first, following `tests/mcr-bench/README.md`, then pass the same reference
+directory on all three GPUs. The paper collector uses 100 MSE and 4,500 answer
+records.
+
 Table export is optional. When requested,
 `tests/mcr-bench/build_mse_flip_table.py` writes generated CSV/JSON/LaTeX files
 under `tables/`.
@@ -104,9 +123,8 @@ under `tables/`.
 Runner: `tests/sharegpt-benchmark/run.py`
 
 This wraps the official vLLM serving benchmark path. Raw artifacts go under
-`output/sharegpt-benchmark/<run_id>/`; compact summaries go under
-`tests/sharegpt-benchmark/results/<run_id>/`. ShareGPT table exports, when
-requested, are generated under `tables/`.
+`output/sharegpt-benchmark/<run_id>/`; new-run CSV/JSON summaries go under
+`tests/sharegpt-benchmark/results/<run_id>/`.
 
 ### Error Contribution
 
@@ -114,9 +132,24 @@ Runner: `tests/error-contribution/run.py`
 
 This replays sampled MedQA generated-token positions from final-hidden
 generation artifacts and attributes residual/KV contribution to final-hidden
-MSE. HEAL++ and HEAL-Full+ policies are tuned with
+MSE. The Attention-skip ablation can be tuned with
 `tests/error-contribution/tune_heal_variants.py` and exported as small JSON
 policy files.
+
+### Model Quality and Long Context
+
+Runner: `tests/quality-benchmarks/run.py`. It shares the final HEAL calibration
+with the primary runners and exposes the paper's quality protocols. The
+directory README lists task parameters and evaluation dependencies.
+`mmmlu.py --summary-only --output-dir <results>` merges all fourteen language
+files into one aggregate from saved results.
+
+### AWQ/GPTQ Compatibility
+
+Runner: `tests/quantized/run.py`. `checkpoints.json` fixes the ten quantized
+checkpoint revisions. Its explicit stages prepare dense weights,
+generate FP32/native/HEAL answers, replay MedQA-200 hidden states, and score
+the full 1,273-question test set. See the directory README for stage commands.
 
 ### QKV Distribution
 
@@ -126,15 +159,8 @@ This runs BF16 eager MedQA generation with CUDA graph disabled and records
 dynamic-range statistics for Q, K, and V tensors. Plot builders may write under
 `figures/<gpu_slug>/qkv-distribution/`.
 
-### MedQA Figures
-
-Runner: `tests/medqa-figures/run.py`
-
-This consumes completed final-hidden and flip-rate artifacts and writes plots
-under `figures/<gpu_slug>/...`.
-
 ## Ops Scripts
 
 `tests/ops/` contains reproducible command wrappers for longer experiment
-flows. These scripts may create `output/`, `figures/`, and `tables/` artifacts
-as needed. Treat those directories as generated results, not as source inputs.
+flows. These scripts create generated artifacts under `output/`, `figures/`,
+and `tables/` as needed.

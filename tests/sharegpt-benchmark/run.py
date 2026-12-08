@@ -26,7 +26,12 @@ TEST_DIR = Path(__file__).resolve().parent
 TESTS_DIR = ROOT / "tests"
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
+if str(TEST_DIR) not in sys.path:
+    sys.path.insert(0, str(TEST_DIR))
 import heal_policy  # noqa: E402
+import heal_config  # noqa: E402
+import model_identity  # noqa: E402
+from prepare_data import prepare as prepare_dataset, sha256 as file_sha256
 
 OUTPUT_ROOT = ROOT / "output" / "sharegpt-benchmark"
 RESULTS_ROOT = TEST_DIR / "results"
@@ -110,7 +115,7 @@ CASES: list[CaseSpec] = [
         name="heal_plus",
         version="VLLM_HEAL",
         dtype="float16",
-        label="HEAL+",
+        label="HEAL-Base+Attn",
         heal_mode="plus",
         attention_backend="TRITON_ATTN",
     ),
@@ -118,7 +123,7 @@ CASES: list[CaseSpec] = [
         name="heal_full",
         version="VLLM_HEAL",
         dtype="float16",
-        label="HEAL-Full",
+        label="HEAL",
         heal_mode="full",
         attention_backend="TRITON_ATTN",
     ),
@@ -126,41 +131,17 @@ CASES: list[CaseSpec] = [
         name="heal_plus_plus",
         version="VLLM_HEAL",
         dtype="float16",
-        label="HEAL++",
+        label="HEAL-Base+Attn+Skip",
         heal_mode="plus",
-        attention_backend="TRITON_ATTN",
-    ),
-    CaseSpec(
-        name="heal_full_plus",
-        version="VLLM_HEAL",
-        dtype="float16",
-        label="HEAL-Full+",
-        heal_mode="full",
         attention_backend="TRITON_ATTN",
     ),
 ]
 CASES_BY_NAME = {case.name: case for case in CASES}
 PATCH_ORDER = ("VLLM_ORIGINAL", "VLLM_LAYERCAST", "VLLM_HEAL")
 
-HEAL_DYNAMIC_INT8_GEMM_WEIGHT_BY_MODEL_CASE: dict[tuple[str, str], bool] = {}
-HEAL_FP16_GEMM_COMPENSATION_BY_MODEL_CASE: dict[tuple[str, str], bool] = {}
 PAUSED_MODEL_CASES: dict[tuple[str, str], str] = {}
 
 
-def heal_dynamic_int8_gemm_weight_for_case(model: str, case: CaseSpec) -> bool:
-    return bool(
-        HEAL_DYNAMIC_INT8_GEMM_WEIGHT_BY_MODEL_CASE.get(
-            (resolve_model(model), case.name), False
-        )
-    )
-
-
-def heal_fp16_gemm_compensation_for_case(model: str, case: CaseSpec) -> bool:
-    return case.heal_mode == "full" or bool(
-        HEAL_FP16_GEMM_COMPENSATION_BY_MODEL_CASE.get(
-            (resolve_model(model), case.name), False
-        )
-    )
 
 
 def _policy_model_label(model: str) -> str:
@@ -184,25 +165,6 @@ def heal_plus_skip_qkv_layers_for_case(
         )
     return str(value) if value is not None else None
 
-
-def heal_full_skip_fp16_layers_for_case(
-    args: argparse.Namespace, case: CaseSpec, model: str | None = None
-) -> str | None:
-    if case.name not in {"heal_full", "heal_full_plus"}:
-        return None
-    value = getattr(args, "heal_skip_fp16_comp_layers", None)
-    if value is None:
-        value = getattr(args, "heal_skip_int8_comp_layers", None)
-    if value is None and model is not None and case.name == "heal_full_plus":
-        value = heal_policy.policy_skip_layers(
-            args.heal_policy,
-            model_arg=model,
-            model_id=resolve_model(model),
-            model_label=_policy_model_label(model),
-            variant="HEAL-FULL+",
-            field="HEAL_SKIP_FP16_COMP_LAYERS",
-        )
-    return str(value) if value is not None else None
 
 
 def skip_reason_for_model_case(model: str, case: CaseSpec) -> str | None:
@@ -349,7 +311,8 @@ def model_args_from_cli(args: argparse.Namespace) -> list[str]:
 
 
 def case_args_from_cli(args: argparse.Namespace) -> list[CaseSpec]:
-    names = args.cases or [case.name for case in CASES]
+    names = args.cases or [case.name for case in CASES
+                          if case.name != "original_fp16"]
     return [CASES_BY_NAME[name] for name in names]
 
 
@@ -358,6 +321,15 @@ def cases_by_patch(cases: list[CaseSpec]) -> dict[str, list[CaseSpec]]:
     for case in cases:
         grouped.setdefault(case.version, []).append(case)
     return {version: grouped.get(version, []) for version in PATCH_ORDER if grouped.get(version)}
+
+
+def final_config_for_case(
+    args: argparse.Namespace, model: str, case: CaseSpec,
+) -> dict[str, Any] | None:
+    return heal_config.for_mode(
+        resolve_model(model), case.name, args.heal_config_json,
+        profile="serving",
+    )
 
 
 def precision_env(
@@ -369,19 +341,12 @@ def precision_env(
         "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "1" if case.tf32 else "0",
         "VLLM_FLOAT32_MATMUL_PRECISION": "high" if case.tf32 else "highest",
     }
-    if model is not None and heal_dynamic_int8_gemm_weight_for_case(model, case):
-        env["HEAL_DYNAMIC_INT8_GEMM_WEIGHT"] = "1"
-        env["HEAL_INT8_GEMM_COMPENSATION"] = "1"
-    if model is not None and heal_fp16_gemm_compensation_for_case(model, case):
-        env["HEAL_FP16_GEMM_COMPENSATION"] = "1"
     if args is not None:
         heal_plus_skip = heal_plus_skip_qkv_layers_for_case(args, case, model)
-        heal_full_skip = heal_full_skip_fp16_layers_for_case(args, case, model)
         if heal_plus_skip:
             env["HEAL_SKIP_QKV_QUANT_LAYERS"] = heal_plus_skip
-        if heal_full_skip:
-            env["HEAL_SKIP_FP16_COMP_LAYERS"] = heal_full_skip
-            env["HEAL_SKIP_INT8_COMP_LAYERS"] = heal_full_skip
+    if args is not None and model is not None:
+        heal_config.apply_env(env, {"heal_config": final_config_for_case(args, model, case)})
     return env
 
 
@@ -433,20 +398,12 @@ def build_serving_command(args: argparse.Namespace, model: str, case: CaseSpec) 
     ]
     if case.attention_backend:
         cmd.extend(["--attention-backend", case.attention_backend])
-    if case.version == "VLLM_LAYERCAST":
-        cmd.append("--layercast-fp32")
     if case.heal_mode:
         cmd.extend(["--heal-mode", case.heal_mode])
-    if heal_dynamic_int8_gemm_weight_for_case(model, case):
-        cmd.append("--heal-dynamic-int8-gemm-weight")
-    if heal_fp16_gemm_compensation_for_case(model, case):
-        cmd.append("--heal-fp16-gemm-compensation")
+        cmd.extend(["--heal-config-json", str(args.heal_config_json)])
     heal_plus_skip = heal_plus_skip_qkv_layers_for_case(args, case, model)
     if heal_plus_skip:
         cmd.extend(["--heal-plus-skip-qkv-layers", heal_plus_skip])
-    heal_full_skip = heal_full_skip_fp16_layers_for_case(args, case, model)
-    if heal_full_skip:
-        cmd.extend(["--heal-full-skip-fp16-layers", heal_full_skip])
     if args.sharegpt_output_len is not None:
         cmd.extend(["--sharegpt-output-len", str(args.sharegpt_output_len)])
     if args.enforce_eager:
@@ -603,7 +560,7 @@ def run_case(args: argparse.Namespace, model_arg: str, case: CaseSpec) -> dict[s
         )
 
     cmd = build_serving_command(args, model_arg, case)
-    env = dict(os.environ)
+    env = heal_config.clear_env(dict(os.environ))
     env.update(precision_env(case, model_arg, args))
     start = time.monotonic()
     log(f"running {model_arg} {case.name}")
@@ -627,31 +584,13 @@ def write_manifest(args: argparse.Namespace, models: list[str], cases: list[Case
         "created_at_utc": utc_timestamp(),
         "base_sha": vllm_git_sha() if (ROOT / "vllm" / ".git").exists() else None,
         "dataset_json": str(args.dataset_json),
+        "dataset_sha256": file_sha256(args.dataset_json) if args.dataset_json.is_file() else None,
         "models": [
-            {"arg": model, "resolved": resolve_model(model), "slug": model_slug(model)}
+            {"arg": model, "resolved": resolve_model(model), "slug": model_slug(model),
+             **model_identity.metadata(resolve_model(model))}
             for model in models
         ],
         "cases": [asdict(case) for case in cases],
-        "heal_dynamic_int8_gemm_weight_overrides": [
-            {
-                "model": resolve_model(model),
-                "model_arg": model,
-                "case": case.name,
-            }
-            for model in models
-            for case in cases
-            if heal_dynamic_int8_gemm_weight_for_case(model, case)
-        ],
-        "heal_fp16_gemm_compensation_overrides": [
-            {
-                "model": resolve_model(model),
-                "model_arg": model,
-                "case": case.name,
-            }
-            for model in models
-            for case in cases
-            if heal_fp16_gemm_compensation_for_case(model, case)
-        ],
         "skipped_model_cases": [
             {
                 "model": resolve_model(model),
@@ -675,8 +614,6 @@ def write_manifest(args: argparse.Namespace, models: list[str], cases: list[Case
             "seed": args.seed,
             "temperature": args.temperature,
             "heal_skip_qkv_quant_layers": args.heal_skip_qkv_quant_layers,
-            "heal_skip_fp16_comp_layers": args.heal_skip_fp16_comp_layers,
-            "heal_skip_int8_comp_layers": args.heal_skip_int8_comp_layers,
         },
         "output_root": str(OUTPUT_ROOT / args.run_id),
         "result_dir": str(result_dir),
@@ -699,18 +636,13 @@ def dry_run(args: argparse.Namespace, models: list[str], cases: list[CaseSpec]) 
                 "dtype": case.dtype,
                 "tf32": case.tf32,
                 "heal_mode": case.heal_mode,
-                "heal_dynamic_int8_gemm_weight": (
-                    heal_dynamic_int8_gemm_weight_for_case(model, case)
-                ),
-                "heal_fp16_gemm_compensation": (
-                    heal_fp16_gemm_compensation_for_case(model, case)
-                ),
                 "status": "skipped" if skip_reason else "dry_run",
                 "metrics_path": str(serving_output_dir(args, model, case) / "metrics.json"),
                 "output_dir": str(serving_output_dir(args, model, case)),
                 "error": skip_reason,
                 "command": None if skip_reason else build_serving_command(args, model, case),
                 "env": None if skip_reason else precision_env(case, model, args),
+                "heal_config": final_config_for_case(args, model, case),
             }
             rows.append(row)
     result_dir = RESULTS_ROOT / args.run_id
@@ -743,23 +675,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-vllm-clean-check", action="store_true")
     parser.add_argument("--enforce-eager", action="store_true")
+    parser.add_argument("--heal-config-json", type=Path, default=heal_config.DEFAULT_CONFIG)
     parser.add_argument(
         "--heal-skip-qkv-quant-layers",
         help="Comma-separated layers where the heal_plus case falls back to HEAL q/k/v handling.",
     )
     parser.add_argument(
-        "--heal-skip-fp16-comp-layers",
-        help="Comma-separated layers where the heal_full case falls back to HEAL+ MLP handling.",
-    )
-    parser.add_argument(
-        "--heal-skip-int8-comp-layers",
-        help="Alias for --heal-skip-fp16-comp-layers.",
-    )
-    parser.add_argument(
         "--heal-policy-json",
         type=Path,
+        default=heal_policy.DEFAULT_POLICY,
         help=(
-            "Portable HEAL++/HEAL-FULL+ policy JSON exported by "
+            "HEAL-Base+Attn+Skip layer policy JSON exported by "
             "tests/error-contribution/export_heal_policy.py. Manual skip-layer "
             "flags override the policy."
         ),
@@ -778,6 +704,9 @@ def main() -> None:
         args.dataset_json = ROOT / args.dataset_json
     models = model_args_from_cli(args)
     cases = case_args_from_cli(args)
+    if not args.dry_run and args.dataset_json == DEFAULT_DATASET and not args.dataset_json.exists():
+        log("Rebuilding the paper ShareGPT subset from its pinned source")
+        prepare_dataset(args.dataset_json)
     write_manifest(args, models, cases)
 
     if args.dry_run:

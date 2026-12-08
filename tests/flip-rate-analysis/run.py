@@ -24,6 +24,13 @@ TESTS_DIR = ROOT / "tests"
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 import heal_policy  # noqa: E402
+import heal_config  # noqa: E402
+import model_identity  # noqa: E402
+
+MCR_SCORING_DIR = TESTS_DIR / "mcr-bench"
+if str(MCR_SCORING_DIR) not in sys.path:
+    sys.path.insert(0, str(MCR_SCORING_DIR))
+MCR_ANSWER_NORMALIZATION = "registered_terminal_eos_v1"
 
 VLLM_DIR = ROOT / "vllm"
 PATCH_SCRIPT = ROOT / "scripts" / "vllm_incremental_build.sh"
@@ -135,15 +142,6 @@ MODE_SPECS: list[ModeSpec] = [
         setting="heal_plus_plus",
         attention_backend="TRITON_ATTN",
     ),
-    ModeSpec(
-        name="heal_full_plus_generate",
-        version="VLLM_HEAL",
-        dtype="float16",
-        tf32=False,
-        heal_mode="full",
-        setting="heal_full_plus",
-        attention_backend="TRITON_ATTN",
-    ),
 ]
 MODE_SPECS_BY_NAME = {spec.name: spec for spec in MODE_SPECS}
 PATCH_ORDER = (
@@ -157,8 +155,6 @@ GENERATION_BATCH_SIZE_CAPS_BY_MODEL = {
     "Qwen/Qwen3-32B": 16,
 }
 GENERATION_BATCH_CAP_DISABLE_MIN_GPU_BYTES = 80 * 1024**3
-HEAL_DYNAMIC_INT8_GEMM_WEIGHT_BY_MODEL_MODE: dict[tuple[str, str], bool] = {}
-HEAL_FP16_GEMM_COMPENSATION_BY_MODEL_MODE: dict[tuple[str, str], bool] = {}
 PAUSED_MODEL_MODES: dict[tuple[str, str], str] = {}
 
 
@@ -528,7 +524,7 @@ def revert_active_patch_best_effort() -> None:
 
 
 def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[str, str]:
-    out = dict(env)
+    out = heal_config.clear_env(env)
     for key in (
         "VLLM_VERSION_NAME",
         "VLLM_EXPERIMENT_OUTPUT_DIR",
@@ -542,15 +538,9 @@ def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[s
         "VLLM_SIGNIFICAND_SKIP_CHANNEL_METRIC",
         "HEAL_MODE",
         "HEAL_SKIP_QKV_QUANT_LAYERS",
-        "HEAL_SKIP_INT8_COMP_LAYERS",
-        "HEAL_SKIP_FP16_COMP_LAYERS",
         "HEAL_ALLOW_TRITON_FP32_GEMM",
         "HEAL_FP16_GEMM_COMPENSATION_CHUNK_ROWS",
-        "HEAL_INT8_GEMM_COMPENSATION",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT_CHUNK_ROWS",
         "HEAL_FP16_GEMM_COMPENSATION",
-        "HEAL_INT8_GEMM_STATS_FILE",
         "HEAL_FP32_ATTENTION_OUTPUT",
         "HEAP_V1",
         "HEAP_V1_FP32_OUTPUT_GEMM",
@@ -562,8 +552,6 @@ def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[s
         "HEAP_V1_INT16_V_CACHE_SPLIT_FP16_DOT",
         "HEAP_V1_INT8_GEMM_SPLIT",
         "HEAL_PLUS_SKIP_QKV_QUANT_LAYERS",
-        "HEAL_FULL_SKIP_INT8_COMP_LAYERS",
-        "HEAL_FULL_SKIP_FP16_COMP_LAYERS",
         "TENSOR_TRACE_TENSOR_FILE",
         "VLLM_TENSOR_TRACE_TENSOR_FILE",
         "TENSOR_TRACE_STAGE_REGEX",
@@ -595,24 +583,11 @@ def configure_precision_env(env: dict[str, str], mode: dict[str, Any]) -> dict[s
             raise ValueError("HEAL mode must be one of: base, plus, full.")
         out["VLLM_DISABLE_COMPILE_CACHE"] = "1"
         out["HEAL_MODE"] = heal_mode
-        if mode.get("heal_dynamic_int8_gemm_weight") is not None:
-            dynamic_int8 = bool(mode["heal_dynamic_int8_gemm_weight"])
-            out["HEAL_DYNAMIC_INT8_GEMM_WEIGHT"] = "1" if dynamic_int8 else "0"
-            if dynamic_int8:
-                out["HEAL_INT8_GEMM_COMPENSATION"] = "1"
-        if mode.get("heal_fp16_gemm_compensation") is not None:
-            out["HEAL_FP16_GEMM_COMPENSATION"] = (
-                "1" if bool(mode["heal_fp16_gemm_compensation"]) else "0"
+        if mode.get("heal_skip_qkv_quant_layers") is not None:
+            out["HEAL_SKIP_QKV_QUANT_LAYERS"] = str(
+                mode["heal_skip_qkv_quant_layers"]
             )
-        if mode.get("heal_skip_qkv_quant_layers"):
-            out["HEAL_SKIP_QKV_QUANT_LAYERS"] = str(mode["heal_skip_qkv_quant_layers"])
-        fp16_skip_layers = mode.get("heal_skip_fp16_comp_layers")
-        if fp16_skip_layers is None:
-            fp16_skip_layers = mode.get("heal_skip_int8_comp_layers")
-        if fp16_skip_layers:
-            out["HEAL_SKIP_FP16_COMP_LAYERS"] = str(fp16_skip_layers)
-            out["HEAL_SKIP_INT8_COMP_LAYERS"] = str(fp16_skip_layers)
-    return out
+    return heal_config.apply_env(out, mode)
 
 
 def mode_env_settings(mode: dict[str, Any]) -> dict[str, str]:
@@ -631,16 +606,11 @@ def mode_env_settings(mode: dict[str, Any]) -> dict[str, str]:
         "VLLM_SIGNIFICAND_BOUNDARY_SET",
         "HEAL_MODE",
         "HEAL_SKIP_QKV_QUANT_LAYERS",
-        "HEAL_SKIP_INT8_COMP_LAYERS",
-        "HEAL_SKIP_FP16_COMP_LAYERS",
         "HEAL_FP16_GEMM_COMPENSATION_CHUNK_ROWS",
-        "HEAL_INT8_GEMM_COMPENSATION",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT",
-        "HEAL_DYNAMIC_INT8_GEMM_WEIGHT_CHUNK_ROWS",
         "HEAL_FP16_GEMM_COMPENSATION",
-        "HEAL_INT8_GEMM_STATS_FILE",
     ]
-    return {key: env[key] for key in keep if key in env}
+    return {key: value for key, value in env.items()
+            if key in keep or key.startswith(("HEAL_", "VLLM_HEAL_"))}
 
 
 def apply_torch_precision(tf32: bool) -> None:
@@ -680,10 +650,14 @@ def llm_kwargs(
     gpu_memory_utilization: float,
     enforce_eager: bool,
     trust_remote_code: bool,
+    model_revision: str | None = None,
+    tokenizer_revision: str | None = None,
+    tokenizer_id: str | None = None,
     enable_chunked_prefill: bool = False,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "model": model_id,
+        **model_identity.llm_kwargs(model_id, {"model_revision": model_revision, "tokenizer_revision": tokenizer_revision}),
         "dtype": mode["dtype"],
         "seed": seed,
         "max_model_len": max_model_len,
@@ -698,6 +672,8 @@ def llm_kwargs(
     }
     if mode.get("attention_backend"):
         kwargs["attention_backend"] = mode["attention_backend"]
+    if tokenizer_id is not None:
+        kwargs["tokenizer"] = tokenizer_id
     return kwargs
 
 
@@ -749,24 +725,16 @@ def spec_mode_dict(
     model_id: str,
     disable_cuda_graph: bool,
     heal_skip_qkv_quant_layers: str | None = None,
-    heal_skip_int8_comp_layers: str | None = None,
-    heal_skip_fp16_comp_layers: str | None = None,
+    heal_config_json: str | Path | None = None,
 ) -> dict[str, Any]:
     payload = asdict(spec)
     payload["mode_dir"] = str(mode_dir)
     payload["disable_cuda_graph"] = bool(disable_cuda_graph)
-    if HEAL_DYNAMIC_INT8_GEMM_WEIGHT_BY_MODEL_MODE.get((model_id, spec.name), False):
-        payload["heal_dynamic_int8_gemm_weight"] = True
-    if spec.heal_mode == "full" or HEAL_FP16_GEMM_COMPENSATION_BY_MODEL_MODE.get(
-        (model_id, spec.name), False
-    ):
-        payload["heal_fp16_gemm_compensation"] = True
     if spec.name in {"heal_plus_generate", "heal_plus_plus_generate"} and heal_skip_qkv_quant_layers:
         payload["heal_skip_qkv_quant_layers"] = heal_skip_qkv_quant_layers
-    if spec.name in {"heal_full_generate", "heal_full_plus_generate"}:
-        fp16_skip_layers = heal_skip_fp16_comp_layers or heal_skip_int8_comp_layers
-        if fp16_skip_layers:
-            payload["heal_skip_fp16_comp_layers"] = fp16_skip_layers
+    payload["heal_config"] = heal_config.for_mode(
+        model_id, spec.name, heal_config_json,
+    )
     return payload
 
 
@@ -777,9 +745,8 @@ def heal_skip_layers_for_spec(
     model_id: str,
     model_label_value: str,
     spec: ModeSpec,
-) -> tuple[str | None, str | None]:
+) -> str | None:
     qkv_skip_layers = args.heal_skip_qkv_quant_layers
-    fp16_skip_layers = args.heal_skip_fp16_comp_layers or args.heal_skip_int8_comp_layers
     if spec.name == "heal_plus_plus_generate" and qkv_skip_layers is None:
         qkv_skip_layers = heal_policy.policy_skip_layers(
             args.heal_policy,
@@ -789,16 +756,7 @@ def heal_skip_layers_for_spec(
             variant="HEAL++",
             field="HEAL_SKIP_QKV_QUANT_LAYERS",
         )
-    if spec.name == "heal_full_plus_generate" and fp16_skip_layers is None:
-        fp16_skip_layers = heal_policy.policy_skip_layers(
-            args.heal_policy,
-            model_arg=model_arg,
-            model_id=model_id,
-            model_label=model_label_value,
-            variant="HEAL-FULL+",
-            field="HEAL_SKIP_FP16_COMP_LAYERS",
-        )
-    return qkv_skip_layers, fp16_skip_layers
+    return qkv_skip_layers
 
 
 def reference_artifact_for_model(args: argparse.Namespace, model_label_value: str) -> Path:
@@ -901,9 +859,22 @@ def reference_answer_for_row(
     max_new_tokens: int,
     answer_parser: str = "medqa",
     target_kind: str | None = None,
+    normalize_eos: bool = False,
 ) -> dict[str, Any]:
+    if "paper_reference_answer" in row or "paper_reference_protocol" in row:
+        if answer_parser != "mcr-bench":
+            raise ValueError("Paper MCR references require the mcr-bench answer parser")
+        from protocol import paper_answer_for_row
+
+        return paper_answer_for_row(row)
     token_ids = [int(token_id) for token_id in row["generated_token_ids"]]
-    text = decode_token_ids(tokenizer, token_ids)
+    decode_ids = token_ids
+    normalization = None
+    if normalize_eos and answer_parser == "mcr-bench":
+        from mcr_answer_normalization import strip_terminal_eos
+
+        decode_ids, normalization = strip_terminal_eos(tokenizer, token_ids)
+    text = decode_token_ids(tokenizer, decode_ids)
     parsed = parse_answer_text(
         text,
         finish_reason=row.get("finish_reason"),
@@ -913,6 +884,8 @@ def reference_answer_for_row(
         target_kind=target_kind,
     )
     parsed["text_tail"] = text[-1200:]
+    if normalization is not None:
+        parsed["answer_normalization"] = normalization
     return parsed
 
 
@@ -984,7 +957,8 @@ def worker_generate(config: dict[str, Any]) -> None:
 
     model_id = config["model_id"]
     tokenizer = AutoTokenizer.from_pretrained(
-        model_id,
+        config.get("tokenizer_id") or model_id,
+        **model_identity.tokenizer_kwargs(config.get("tokenizer_id") or model_id, config),
         trust_remote_code=bool(config["trust_remote_code"]),
     )
     source_rows = read_jsonl(Path(config["reference_generated_path"]))
@@ -995,9 +969,7 @@ def worker_generate(config: dict[str, Any]) -> None:
 
     max_new_tokens = int(config["max_new_tokens"])
     answer_parser = str(config.get("answer_parser", "medqa"))
-    generation_batch_mode = str(config.get("generation_batch_mode", "chunked"))
-    if generation_batch_mode not in {"chunked", "full", "full-reverse"}:
-        raise ValueError(f"unknown generation_batch_mode: {generation_batch_mode}")
+    generation_batch_mode = "chunked"
     generation_batch_size = int(config["generation_batch_size"])
     prompt_rows: list[dict[str, Any]] = []
     max_prompt_tokens = 0
@@ -1011,6 +983,7 @@ def worker_generate(config: dict[str, Any]) -> None:
             max_new_tokens=max_new_tokens,
             answer_parser=answer_parser,
             target_kind=target_kind,
+            normalize_eos=answer_parser == "mcr-bench",
         )
         source_metadata = row.get("source_metadata") if isinstance(row.get("source_metadata"), dict) else {}
         prompt_rows.append(
@@ -1042,15 +1015,10 @@ def worker_generate(config: dict[str, Any]) -> None:
             }
         )
 
-    ordered_prompt_rows = list(reversed(prompt_rows)) if generation_batch_mode == "full-reverse" else list(prompt_rows)
-    if generation_batch_mode in {"full", "full-reverse"}:
-        generation_batches = [ordered_prompt_rows]
-        generation_batch_size = len(ordered_prompt_rows)
-    else:
-        generation_batches = [
-            ordered_prompt_rows[start : start + generation_batch_size]
-            for start in range(0, len(ordered_prompt_rows), generation_batch_size)
-        ]
+    generation_batches = [
+        prompt_rows[start : start + generation_batch_size]
+        for start in range(0, len(prompt_rows), generation_batch_size)
+    ]
     max_batch_prompt_tokens = max(
         sum(int(item["prompt_token_count"]) for item in batch)
         for batch in generation_batches
@@ -1059,7 +1027,7 @@ def worker_generate(config: dict[str, Any]) -> None:
         str(config["max_model_len"]),
         max_prompt_tokens + max_new_tokens,
     )
-    enable_chunked_prefill = generation_batch_mode in {"full", "full-reverse"}
+    enable_chunked_prefill = False
     max_num_batched_tokens_inputs = [
         int(config["generation_token_budget"]),
         max_prompt_tokens + 1,
@@ -1088,6 +1056,9 @@ def worker_generate(config: dict[str, Any]) -> None:
             gpu_memory_utilization=float(config["gpu_memory_utilization"]),
             enforce_eager=bool(config["generation_enforce_eager"]),
             trust_remote_code=bool(config["trust_remote_code"]),
+            model_revision=config.get("model_revision"),
+            tokenizer_revision=config.get("tokenizer_revision"),
+            tokenizer_id=config.get("tokenizer_id"),
             enable_chunked_prefill=enable_chunked_prefill,
         )
     )
@@ -1120,13 +1091,14 @@ def worker_generate(config: dict[str, Any]) -> None:
                 completion = output.outputs[0]
                 token_ids = [int(token_id) for token_id in completion.token_ids]
                 text = decode_token_ids(tokenizer, token_ids)
-                parsed = parse_answer_text(
-                    text,
-                    finish_reason=completion.finish_reason,
-                    token_count=len(token_ids),
+                parsed = reference_answer_for_row(
+                    tokenizer,
+                    {"generated_token_ids": token_ids,
+                     "finish_reason": completion.finish_reason},
                     max_new_tokens=max_new_tokens,
                     answer_parser=answer_parser,
                     target_kind=item.get("target_kind"),
+                    normalize_eos=answer_parser == "mcr-bench",
                 )
                 batch_generated_tokens += len(token_ids)
                 generated_row = {
@@ -1186,6 +1158,9 @@ def worker_generate(config: dict[str, Any]) -> None:
                 }
                 generated_rows.append(generated_row)
                 answer_rows.append(answer_row)
+                if "answer_normalization" in parsed:
+                    generated_row["answer_normalization"] = parsed["answer_normalization"]
+                    answer_row["answer_normalization"] = parsed["answer_normalization"]
                 generation_order_index += 1
             batch_stats.append(
                 {
@@ -1213,9 +1188,17 @@ def worker_generate(config: dict[str, Any]) -> None:
     write_json(summary_path, summary)
     result = {
         "kind": "generate",
+        "answer_normalization": (
+            MCR_ANSWER_NORMALIZATION if answer_parser == "mcr-bench" else "medqa"
+        ),
+        "heal_config": mode.get("heal_config"),
         "mode": mode["name"],
+        "version": mode["version"], "dtype": mode["dtype"],
+        "attention_backend": mode.get("attention_backend"),
+        "tokenizer_id": config.get("tokenizer_id") or model_id,
         "model": config["model_label"],
         "model_id": model_id,
+        **model_identity.metadata(model_id, config),
         "docs": len(answer_rows),
         "batches": len(batch_stats),
         **summary,
@@ -1345,15 +1328,13 @@ def dry_run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None
         for spec in requested_specs
         if skip_reason_for_model_mode(model_id, spec)
     ]
-    if args.generation_batch_mode in {"full", "full-reverse"}:
-        effective_generation_batch_size = len(source_rows)
-    else:
-        effective_generation_batch_size = generation_batch_size_for_model(args, model_id)
+    effective_generation_batch_size = generation_batch_size_for_model(args, model_id)
     plan = {
         "dry_run": True,
         "run_id": run_id,
         "model_arg": model_arg,
         "model_id": model_id,
+        **model_identity.metadata(model_id),
         "model_label": label,
         "reference_generation_dir": str(reference_dir),
         "reference_rows": len(source_rows),
@@ -1361,11 +1342,18 @@ def dry_run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None
         "output_root": str(run_root),
         "results_root": str(results_root),
         "requested_modes": [asdict(spec) for spec in requested_specs],
-        "modes": [asdict(spec) for spec in specs],
+        "modes": [spec_mode_dict(
+            spec, run_root / spec.name, model_id=model_id,
+            disable_cuda_graph=bool(args.disable_cuda_graph),
+            heal_config_json=args.heal_config_json,
+            heal_skip_qkv_quant_layers=heal_skip_layers_for_spec(
+                args, model_arg=model_arg, model_id=model_id,
+                model_label_value=label, spec=spec),
+        ) for spec in specs],
         "skipped_modes": skipped_modes,
         "patch_order": list(PATCH_ORDER),
         "generation_batch_size": args.generation_batch_size,
-        "generation_batch_mode": args.generation_batch_mode,
+        "generation_batch_mode": "chunked",
         "effective_generation_batch_size": effective_generation_batch_size,
         "generation_token_budget": args.generation_token_budget,
         "max_new_tokens": args.max_new_tokens,
@@ -1397,7 +1385,7 @@ def run_generation_mode(
 ) -> None:
     mode_dir = run_root / spec.name
     result_path = mode_dir / "worker_result.json"
-    qkv_skip_layers, fp16_skip_layers = heal_skip_layers_for_spec(
+    qkv_skip_layers = heal_skip_layers_for_spec(
         args,
         model_arg=model_arg,
         model_id=model_id,
@@ -1409,8 +1397,8 @@ def run_generation_mode(
         mode_dir,
         model_id=model_id,
         disable_cuda_graph=bool(args.disable_cuda_graph),
+        heal_config_json=args.heal_config_json,
         heal_skip_qkv_quant_layers=qkv_skip_layers,
-        heal_skip_fp16_comp_layers=fp16_skip_layers,
     )
     started = time.perf_counter()
     resumed_outputs = bool(args.resume and mode_outputs_complete(mode_dir, len(source_rows)))
@@ -1418,22 +1406,16 @@ def run_generation_mode(
         log(f"resume: generation outputs already complete for mode={spec.name}")
         worker_result = read_json(result_path)
     else:
-        if args.generation_batch_mode in {"full", "full-reverse"}:
-            generation_batch_size = len(source_rows)
+        generation_batch_size = generation_batch_size_for_model(args, model_id)
+        if generation_batch_size != int(args.generation_batch_size):
             log(
-                f"generation batch mode for {model_label_value}: "
-                f"{args.generation_batch_mode} -> {generation_batch_size} docs"
+                f"model-specific generation batch cap for {model_label_value}: "
+                f"{args.generation_batch_size} -> {generation_batch_size}"
             )
-        else:
-            generation_batch_size = generation_batch_size_for_model(args, model_id)
-            if generation_batch_size != int(args.generation_batch_size):
-                log(
-                    f"model-specific generation batch cap for {model_label_value}: "
-                    f"{args.generation_batch_size} -> {generation_batch_size}"
-                )
         config = {
             "model_arg": model_arg,
             "model_id": model_id,
+            **model_identity.metadata(model_id),
             "model_label": model_label_value,
             "mode": mode,
             "mode_dir": str(mode_dir),
@@ -1444,7 +1426,7 @@ def run_generation_mode(
             "answer_parser": args.answer_parser,
             "generation_batch_size": generation_batch_size,
             "requested_generation_batch_size": args.generation_batch_size,
-            "generation_batch_mode": args.generation_batch_mode,
+            "generation_batch_mode": "chunked",
             "generation_token_budget": args.generation_token_budget,
             "generation_enforce_eager": args.generation_enforce_eager,
             "generation_use_token_prompts": args.generation_use_token_prompts,
@@ -1528,6 +1510,7 @@ def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None:
         "run_id": run_id,
         "model_arg": model_arg,
         "model_id": model_id,
+        **model_identity.metadata(model_id),
         "model_label": label,
         "reference_generation_dir": str(reference_dir),
         "reference_generated_path": str(reference_dir / "generated_tokens.jsonl"),
@@ -1552,7 +1535,7 @@ def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None:
 
     metric_rows: list[dict[str, Any]] = []
     for spec in skipped_specs:
-        qkv_skip_layers, fp16_skip_layers = heal_skip_layers_for_spec(
+        qkv_skip_layers = heal_skip_layers_for_spec(
             args,
             model_arg=model_arg,
             model_id=model_id,
@@ -1564,8 +1547,8 @@ def run_model(args: argparse.Namespace, run_id: str, model_arg: str) -> None:
             run_root / spec.name,
             model_id=model_id,
             disable_cuda_graph=bool(args.disable_cuda_graph),
+            heal_config_json=args.heal_config_json,
             heal_skip_qkv_quant_layers=qkv_skip_layers,
-            heal_skip_fp16_comp_layers=fp16_skip_layers,
         )
         metric_rows.append(
             append_metric_defaults(
@@ -1659,12 +1642,6 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--max-new-tokens", type=int, default=4096)
     parser.add_argument("--generation-batch-size", type=int, default=200)
-    parser.add_argument(
-        "--generation-batch-mode",
-        choices=["chunked", "full", "full-reverse"],
-        default="chunked",
-        help="Prompt submission mode for generation rounds.",
-    )
     parser.add_argument("--generation-token-budget", type=int, default=4096)
     parser.add_argument(
         "--generation-enforce-eager",
@@ -1684,23 +1661,17 @@ def parse_args() -> argparse.Namespace:
         default=True,
         help="Use TokensPrompt(prompt_token_ids=...) from the FP32 artifact.",
     )
+    parser.add_argument("--heal-config-json", type=Path, default=heal_config.DEFAULT_CONFIG)
     parser.add_argument(
         "--heal-skip-qkv-quant-layers",
         help="Comma-separated layers where HEAL+ falls back to HEAL q/k/v handling.",
     )
     parser.add_argument(
-        "--heal-skip-fp16-comp-layers",
-        help="Comma-separated layers where HEAL-FULL falls back to HEAL+ MLP handling.",
-    )
-    parser.add_argument(
-        "--heal-skip-int8-comp-layers",
-        help="Alias for --heal-skip-fp16-comp-layers.",
-    )
-    parser.add_argument(
         "--heal-policy-json",
         type=Path,
+        default=heal_policy.DEFAULT_POLICY,
         help=(
-            "Portable HEAL++/HEAL-FULL+ policy JSON exported by "
+            "HEAL-Base+Attn+Skip layer policy JSON exported by "
             "tests/error-contribution/export_heal_policy.py. Manual skip-layer "
             "flags override the policy."
         ),

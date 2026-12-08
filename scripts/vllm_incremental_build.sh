@@ -18,15 +18,11 @@ VERSION_NAMES=(
   VLLM_ORIGINAL
   VLLM_LAYERCAST
   VLLM_SIGNIFICAND_BITS
-  VLLM_HEAL_BASE
-  VLLM_HEAL_PLUS
-  VLLM_HEAL_FULL
   VLLM_HEAL
   VLLM_DUMP_TENSORS
   VLLM_QKV_DISTRIBUTION
   VLLM_ERROR_CONTRIBUTION
   VLLM_ERROR_CONTRIBUTION_HEAL
-  VLLM_SUMMARIZED
 )
 
 usage() {
@@ -50,6 +46,8 @@ Environment:
   PRESET=release                    CMake preset name
   TARGET=install                    CMake target
   PYTHON=python                     Python used for CMake preset generation
+  HEAL_CUTLASS_DIR=/path/to/cutlass  CUTLASS 3.9.2 headers for HEAL CUDA builds
+  HEAL_CUDA_ARCH=80|90              Optional HEAL CUDA architecture override
   TORCH_BACKEND=cu128                uv PyTorch backend for CUDA dependencies
   UV_SYSTEM_PYTHON=1                 Pass --system to uv pip install
   JOBS=32                           Optional build parallelism
@@ -60,7 +58,8 @@ Workflow:
                    vLLM package. This skips both precompiled wheel fetching and
                    full native source compilation.
   configure        Generate CMake presets and configure the release build tree.
-  build            Incrementally rebuild and install changed native components.
+  build            Incrementally rebuild native components, including the HEAL
+                   fused extension when its sources are present.
   all              Run setup, configure, then incremental build.
 
   save-version     Save the current vLLM diff to patches/VERSION.patch.
@@ -75,19 +74,13 @@ Recommended experiment loop:
   # run the experiment while the patch is active
   scripts/vllm_incremental_build.sh revert-version
 
-WARNING:
-  Full rebuilds are intentionally not exposed here. Do not delete
-  vllm/cmake-build-release or run a full source install unless the user
-  explicitly asks for it. Normal kernel iteration should use "build".
+Notes:
+  setup/configure/all update the editable install or CMake configuration.
+  Pass --confirm-setup-or-configure to run these actions.
+  build reuses the existing CMake tree for incremental compilation.
 
-  The setup/configure/all actions are guarded because they mutate the editable
-  install or CMake build configuration. Before running them, confirm with the
-  user that this non-incremental setup/configure step is actually needed, then
-  pass --confirm-setup-or-configure.
-
-  Applying a version requires a clean vLLM worktree. If code edits need to be
-  preserved first, run save-version VERSION, then return vLLM to the clean base
-  before applying another version.
+  Applying a version uses a clean vLLM worktree. Save implementation changes
+  with save-version VERSION before selecting another patch.
 EOF
 }
 
@@ -219,19 +212,9 @@ require_setup_or_configure_confirmation() {
   fi
 
   cat >&2 <<'EOF'
-Refusing to run setup/configure without explicit confirmation.
-
-Normal vLLM kernel iteration should use:
-  scripts/vllm_incremental_build.sh build
-
-setup/configure/all can change the editable install or regenerate the CMake
-build configuration. Confirm with the user first. If it is really needed, rerun
-with:
-  --confirm-setup-or-configure
-
-If you think a true full source rebuild is needed, stop and ask the user
-explicitly; this script intentionally does not perform full rebuild cleanup or
-full source reinstall.
+setup/configure/all update the editable install or CMake configuration.
+Run the selected action with --confirm-setup-or-configure.
+Use build for incremental native-code compilation.
 EOF
   exit 2
 }
@@ -280,7 +263,27 @@ run_build() {
   if [[ -n "${JOBS:-}" ]]; then
     build_args+=(-j "${JOBS}")
   fi
-  cmake "${build_args[@]}"
+  cmake "${build_args[@]}" || return $?
+  run_heal_fused_build
+}
+
+run_heal_fused_build() {
+  local setup_file="${VLLM_DIR}/csrc/heal_fused/setup.py"
+  [[ -f "${setup_file}" ]] || return 0
+
+  local backend
+  backend="$("${PYTHON}" -c 'import torch; print("rocm" if torch.version.hip else "cuda")')" || return $?
+  if [[ "${backend}" == "cuda" && ! -f "${HEAL_CUTLASS_DIR:-}/include/cutlass/cutlass.h" ]]; then
+    echo "HEAL CUDA builds need CUTLASS 3.9.2: set HEAL_CUTLASS_DIR to its source directory." >&2
+    return 2
+  fi
+
+  echo "Building HEAL fused operators (${backend})"
+  if [[ -n "${JOBS:-}" ]]; then
+    MAX_JOBS="${JOBS}" "${PYTHON}" "${setup_file}"
+  else
+    "${PYTHON}" "${setup_file}"
+  fi
 }
 
 save_version() {

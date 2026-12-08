@@ -29,9 +29,9 @@ MODE_ROWS = [
     ("layercast_fp32_prefill", "layercast_fp32_generate", "FP32 (+LayerCast)"),
     ("__midrule__", "__midrule__", ""),
     ("heal_base_prefill", "heal_base_generate", "HEAL-Base"),
-    ("heal_plus_prefill", "heal_plus_generate", "HEAL+"),
-    ("heal_plus_plus_prefill", "heal_plus_plus_generate", "HEAL++"),
-    ("heal_full_plus_prefill", "heal_full_plus_generate", "HEAL-Full"),
+    ("heal_plus_prefill", "heal_plus_generate", "HEAL-Base+Attn"),
+    ("heal_plus_plus_prefill", "heal_plus_plus_generate", "HEAL-Base+Attn+Skip"),
+    ("heal_full_prefill", "heal_full_generate", "HEAL"),
 ]
 TABLE_PREFILL_MODES = {mode for mode, _, _ in MODE_ROWS if mode != "__midrule__"}
 TABLE_FLIP_MODES = {mode for _, mode, _ in MODE_ROWS if mode != "__midrule__"}
